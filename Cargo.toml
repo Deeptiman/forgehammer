@@ -2,5 +2,24 @@
 name = "forgehammer"
 version = "0.1.0"
 edition = "2024"
+description = "Core memory profiler, constant-time auditor, and DRAM disturbance engine"
+license = "MIT or Apache-2.0"
+
+[[bin]]
+name = "forgehammer"
+path = "src/main.rs"
+
+[lib]
+name = "forgehammer"
+path = "src/lib.rs"
 
 [dependencies]
+libc = "0.2"
+clap = { version = "4.4", features = ["derive"] }
+rand = "0.10.3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
