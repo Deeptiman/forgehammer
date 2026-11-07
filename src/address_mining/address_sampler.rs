@@ -7,7 +7,7 @@ impl AddressSampler {
     // Orchestrates the sampling phase by consuming bank crossings from the Crossplane phase,
     // constructing the GF(2) equation matrix, and solving for the kernel basis masks.
     pub fn execute(crossplane: &Crossplane, verbosity: u8) -> Result<Vec<u64>, String> {
-        if verbosity >= 2 {
+        if verbosity >= 1 {
             println!("[SAMPLER] Initializing GF(2) Kernel Gaussian Matrix Solver...");
             println!("  |- Processing {} bank crossings from Crossplane phase...", crossplane.address_collision_pair.len());
         }

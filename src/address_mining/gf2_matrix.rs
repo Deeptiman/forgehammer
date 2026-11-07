@@ -25,7 +25,6 @@ impl Gf2Matrix {
             return Vec::new();
         }
 
-        let mut lead = 0;
         let mut row_idx = 0;
 
         // Step 1: Forward elimination to Row Echelon Form

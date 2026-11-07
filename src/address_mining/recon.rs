@@ -16,9 +16,6 @@ impl ReconPhase {
         const CACHE_LINE_SIZE: usize = 64;
         let memory_slab_bytes = MEMORY_SLAB_CACHE_LINES * CACHE_LINE_SIZE;
 
-        let max_offset = buffer.size() as u64;
-        let cache_line = 64;
-        let mut rng = rand::rng();
 
         if verbosity >= 1 {
             println!("[RECON] Initializing Address Lane Sampler....");
