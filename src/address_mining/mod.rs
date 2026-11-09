@@ -9,6 +9,8 @@ pub mod inspect;
 pub mod crossplane;
 pub mod address_sampler;
 pub mod gf2_matrix;
+pub mod kde;
+mod eval_engine;
 
 pub fn run_address_mining(buffer: &HugePageBuffer, lanes: usize, verbosity: u8) -> Result<Vec<u64>, String> {
     if verbosity >= 1 {
