@@ -10,7 +10,7 @@ pub struct KdeConfig {
 impl Default for KdeConfig {
     fn default() -> Self {
         Self {
-            grid_step: 2.0, // Evaluate Probability Density Function (PDF) every 2 clock cycles.
+            grid_step: 2.0,
             min_bandwidth: 1.5,
             default_fallback_percentile: 0.75,
         }
@@ -26,8 +26,6 @@ impl KdeElector {
         Self { config }
     }
 
-    // Calculate optimal bandwidth (h) => Silverman's Rule of Thumb:
-    // (h) => 1.06 * std_dev * n^(-1/5)
     pub fn silverman_bandwidth(&self, samples: &[f64]) -> f64 {
         let n = samples.len() as f64;
         if n <= 1.0 {
@@ -42,7 +40,6 @@ impl KdeElector {
         bandwidth.max(self.config.min_bandwidth)
     }
 
-    // Evaluate Gaussian Kernel Density function f(x) at point x.
     pub fn estimate_pdf(&self, samples: &[f64], x: f64, bandwidth: f64) -> f64 {
         let n = samples.len() as f64;
         let inv_bandwidth = 1.0 / bandwidth;
@@ -76,7 +73,6 @@ impl KdeElector {
             curr_val += self.config.grid_step;
         }
 
-        // Find local maxima -> Bimodal peaks
         let mut peaks = Vec::new();
         for i in 1..(pdf_y.len() - 1) {
             if pdf_y[i] > pdf_y[i - 1] && pdf_y[i] > pdf_y[i + 1] {
@@ -84,7 +80,6 @@ impl KdeElector {
             }
         }
 
-        // Handle unimodal fallback.
         if peaks.len() < 2 {
             let mut sorted = raw_latencies.to_vec();
             sorted.sort_unstable();
@@ -93,13 +88,11 @@ impl KdeElector {
             return (fallback_threshold, min_val, max_val, bandwidth);
         }
 
-        // Sort peaks by cycle count
         peaks.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
 
         let peak_hit = peaks[0].0;
         let peak_conflict = peaks[peaks.len() - 1].0;
 
-        // Find the local minimum (valley) between the primary Hit peak and Conflict peak.
         let mut valley_x = peak_hit;
         let mut min_density = f64::MAX;
 
@@ -114,7 +107,7 @@ impl KdeElector {
         (valley_x as u64, peak_hit, peak_conflict, bandwidth)
     }
 
-    pub fn print_kde_telemetry(threshold: u64, peak_hit: u64, peak_conflict: u64,
+    pub fn print_kde_telemetry(threshold: u64, peak_hit: f64, peak_conflict: f64,
                                bandwidth: f64, total_samples: usize, filtered_count: usize) {
         let kde_box = BoxPrinter::new(74);
         kde_box.header("KDE LATENCY VARIANCE & BIMODAL FITTING");
@@ -127,4 +120,3 @@ impl KdeElector {
         kde_box.footer();
     }
 }
-

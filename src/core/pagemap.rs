@@ -3,7 +3,6 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::core::memory::HugePageBuffer;
 use crate::ui::box_printer::BoxPrinter;
 
-/// Low-level Bitmask and Architecture Configuration for Linux Pagemap
 #[derive(Debug, Clone, Copy)]
 pub struct PageMapConfig {
     pub page_size: u64,
@@ -31,8 +30,6 @@ impl Default for PageMapConfig {
     }
 }
 
-
-/// Decoded Bitflags and Address Info for a single Page Frame
 #[derive(Debug, Clone, Copy)]
 pub struct PageMapFrameInfo {
     pub virtual_addr: u64,
@@ -42,16 +39,15 @@ pub struct PageMapFrameInfo {
     pub offset_in_page: u64,
     pub pagemap_entry_offset: u64,
     pub raw_entry: u64,
-    pub resident: bool,     // Bit 63: Resident in physical RAM
-    pub mlocked: bool,      // Bit 62: Locked into RAM via mlock()
-    pub swapped: bool,      // Bit 61: Migrated to swap space
-    pub file_shared: bool,  // Bit 60: File-backed or shared mapping
-    pub soft_dirty: bool,   // Bit 56: Written recently to the memory
-    pub exclusive: bool,    // Bit 55: Single exclusive process owner
+    pub resident: bool,
+    pub mlocked: bool,
+    pub swapped: bool,
+    pub file_shared: bool,
+    pub soft_dirty: bool,
+    pub exclusive: bool,
 }
 
 impl PageMapFrameInfo {
-    /// Decode raw 64-bit pagemap entry according to PagemapConfig
     pub fn decode(vaddr: u64, raw_entry: u64, config: &PageMapConfig) -> Self {
         let page_index = vaddr / config.page_size;
         let offset_in_page = vaddr % config.page_size;
@@ -75,7 +71,6 @@ impl PageMapFrameInfo {
         }
     }
 
-    /// Compact flag string representation
     pub fn flags_str(&self) -> String {
         format!(
             "{}{}{}{}{}{}",
@@ -92,7 +87,6 @@ impl PageMapFrameInfo {
 pub struct PageMapInspector;
 
 impl PageMapInspector {
-    /// Reads raw 64-bit entry directly from /proc/self/pagemap
     pub fn read_raw_entry(vaddr: u64, config: &PageMapConfig) -> Result<u64, String> {
         let page_index = vaddr / config.page_size;
         let mut file = File::open("/proc/self/pagemap")
@@ -108,7 +102,6 @@ impl PageMapInspector {
         Ok(u64::from_le_bytes(entry_bytes))
     }
 
-    /// Full buffer forensic inspection pass using BoxPrinter layout
     pub fn inspect_buffer_frames(huge_page_buffer: &HugePageBuffer) -> Result<(), String> {
         let config = PageMapConfig::default();
         let virtual_addr = huge_page_buffer.virtual_addr();
@@ -203,7 +196,7 @@ impl PageMapInspector {
                     table_ui.table_row(&[
                         (&page_str, 8),
                         (&vaddr_str, 20),
-                        (&fault_str, 66),
+                        (&fault_str, 63),
                     ]);
                 }
             }
@@ -216,14 +209,9 @@ impl PageMapInspector {
 
     pub fn virtual_to_physical_silently(vaddr: u64) -> Result<(u64, u64), String> {
         let config = PageMapConfig::default();
-
-        // 1. Read raw 64-bit entry from /proc/self/pagemap
         let raw_entry = Self::read_raw_entry(vaddr, &config)?;
-
-        // 2. Decode entry flags and frame fields
         let info = PageMapFrameInfo::decode(vaddr, raw_entry, &config);
 
-        // 3. Verify physical RAM residency (Bit 63 == true)
         if !info.resident {
             return Err(format!(
                 "Virtual address {:#018x} is non-resident (swapped or unmapped)", vaddr

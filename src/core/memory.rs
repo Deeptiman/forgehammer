@@ -2,17 +2,17 @@ use std::ffi::c_void;
 use std::io::Error;
 use std::ptr::NonNull;
 use clap::ValueEnum;
-use crate::core::pagemap::{PageMapInspector, PageMapConfig};
+use crate::core::pagemap::PageMapInspector;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AllocationMode {
-    // ConservativeTHP: mmap + madvise(MADV_HUGEPAGE). No sysctl setup required.
+    /// ConservativeTHP: mmap + madvise(MADV_HUGEPAGE). No sysctl setup required.
     #[value(name = "thp", alias = "opportunistic")]
     ConservativeTHP,
-    // Explicit2MB: 2 MB Hugetlbfs pages. Requires kernel sysctl vm.nr_hugepages reservation.
+    /// Explicit2MB: 2 MB Hugetlbfs pages. Requires kernel sysctl vm.nr_hugepages reservation.
     #[value(name = "2mb", alias = "huge2mb")]
     Explicit2MB,
-    // Explicit1GB: 1 GB Hugetlbfs pages. Requires 1 GB pages reserved at boot.
+    /// Explicit1GB: 1 GB Hugetlbfs pages. Requires 1 GB pages reserved at boot.
     #[value(name = "1gb", alias = "huge1gb")]
     Explicit1GB,
 }
@@ -28,7 +28,7 @@ impl HugePageBuffer {
     pub fn virtual_addr(&self) -> u64 {
         self.ptr.as_ptr() as u64
     }
-    
+
     pub fn physical_addr(&self) -> u64 {
         self.phys_addr
     }
@@ -49,25 +49,20 @@ impl HugePageBuffer {
         self.mode
     }
 
-    // Allocates memory buffer according to the chosen AllocationMode
+    /// Allocates memory buffer according to the chosen AllocationMode
     pub fn allocate(size_bytes: usize, mode: AllocationMode) -> Result<Self, String> {
         if size_bytes == 0 {
             return Err("Allocation size must be greater than 0".into());
         }
+
         let ptr = match mode {
             AllocationMode::ConservativeTHP => Self::alloc_thp(size_bytes)?,
             AllocationMode::Explicit2MB => Self::alloc_explicit_hugetlb(size_bytes, 21)?,
             AllocationMode::Explicit1GB => Self::alloc_explicit_hugetlb(size_bytes, 30)?,
         };
 
-        // 1. Lock memory pages in physical RAM first.
-        unsafe {
-            if libc::mlock(ptr.as_ptr() as *const c_void, size_bytes) != 0 {
-                eprintln!("Warning: mlock failed. Run with EUID=0 / CAP_IPC_LOCK to prevent swapping.");
-            }
-        }
-
-        // 2. Fault-in physical memory pages by writing 0x2A test pattern to every 4KB page frame.
+        // 1. FIRST: Fault-in physical memory pages by writing 0x2A pattern to every 4KB page frame.
+        // This forces the Linux page-allocator to instantiate physical RAM frames (PFNs).
         let page_size = 4096;
         let pages = size_bytes / page_size;
         unsafe {
@@ -78,10 +73,22 @@ impl HugePageBuffer {
             }
         }
 
-        let config = PageMapConfig::default();
-        let phys_addr = PageMapInspector::read_raw_entry(ptr.as_ptr() as u64, &config)?;
+        // 2. SECOND: Lock pages into physical RAM via mlock() now that PFNs exist.
+        unsafe {
+            if libc::mlock(ptr.as_ptr() as *const c_void, size_bytes) != 0 {
+                let err = Error::last_os_error();
+                libc::munmap(ptr.as_ptr() as *mut c_void, size_bytes);
+                return Err(format!(
+                    "CRITICAL: mlock() failed: {}. Run with EUID=0 / CAP_IPC_LOCK or increase ulimit -l.",
+                    err
+                ));
+            }
+        }
 
-        Ok(Self{
+        // 3. Decode actual physical RAM base address silently (Not raw entry)
+        let (phys_addr, _pfn) = PageMapInspector::virtual_to_physical_silently(ptr.as_ptr() as u64)?;
+
+        Ok(Self {
             ptr,
             size: size_bytes,
             phys_addr,
@@ -89,8 +96,7 @@ impl HugePageBuffer {
         })
     }
 
-    // Conservative THP allocation using mmap + madvise.
-    // THP => Transparent HugePage Support (Ref: https://docs.kernel.org/admin-guide/mm/transhuge.html)
+    /// Conservative THP allocation using mmap + madvise.
     fn alloc_thp(size: usize) -> Result<NonNull<u8>, String> {
         unsafe {
             let raw_ptr = libc::mmap(
@@ -116,12 +122,12 @@ impl HugePageBuffer {
         }
     }
 
-    // Explicit Hugetlbs allocation using MAP_HUGETLB with bit shift
+    /// Explicit Hugetlbfs allocation using MAP_HUGETLB with bit shift
     fn alloc_explicit_hugetlb(size: usize, huge_shift: i32) -> Result<NonNull<u8>, String> {
         let map_huge_flags = huge_shift << libc::MAP_HUGE_SHIFT;
         unsafe {
             let raw_ptr = libc::mmap(
-                0 as *mut c_void,
+                std::ptr::null_mut(),
                 size,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_HUGETLB | map_huge_flags,
