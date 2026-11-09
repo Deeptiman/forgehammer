@@ -1,5 +1,5 @@
 use std::f64::consts::PI;
-use crate::core::pagemap::BoxPrinter;
+pub use crate::ui::box_printer::BoxPrinter;
 
 pub struct KdeConfig {
     pub grid_step: f64,

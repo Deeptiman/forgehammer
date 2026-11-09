@@ -7,6 +7,8 @@ pub mod cli;
 pub mod core;            // Memory allocation & hugepage management (HugePageBuffer, PageMap)
 pub mod address_mining;  // The core forensic mining engine
 
+pub mod ui;
+
 fn main() -> Result<(), String> {
     let args = cli::Cli::parse();
 
