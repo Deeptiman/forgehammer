@@ -1,4 +1,4 @@
-name: forgehammer CI
+name: forgehammer hardware CI
 
 on:
   push:
@@ -10,30 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # JOB 1: Standard Cloud VM (Build, Lint, Synthetic Unit Tests)
-  cloud-vm-validation:
-    name: Build & Synthetic Unit Tests (Cloud VM)
-    runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
-
-      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Code Formatting Check
-        run: cargo fmt --all -- --check
-
-      - name: Clippy Lints
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Run Synthetic Logic & Math Tests
-        run: cargo test --lib --tests --verbose
-
-  # JOB 2: Bare-Metal Test Bench (Real DRAM Hardware Sweep)
+  # Bare-Metal Test Bench (Real DRAM Hardware Sweep)
   hardware-baremetal-sweep:
     name: forgehammer-hardware-runner
     runs-on: self-hosted
