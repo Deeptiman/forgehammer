@@ -37,7 +37,6 @@ jobs:
   hardware-baremetal-sweep:
     name: forgehammer-hardware-runner
     runs-on: self-hosted
-    needs: cloud-vm-validation
 
     steps:
       - name: Checkout Source Code
