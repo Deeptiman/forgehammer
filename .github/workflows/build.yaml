@@ -1,0 +1,28 @@
+name: forgehammer hardware CI
+
+on:
+  push:
+    branches: [ main, dev-branch ]
+  pull_request:
+    branches: [ main, dev-branch ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  # Bare-Metal Test Bench (Real DRAM Hardware Sweep)
+  hardware-baremetal-sweep:
+    name: forgehammer-hardware-runner
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Compile Optimized Release Binary
+        run: cargo build --release
+
+      - name: Run Bare-Metal DRAM Pipeline Test (Requires Sudo & 1GB HugePages)
+        run: |
+          sudo ./target/release/forgehammer --verbosity --mode 1gb --buffer-size-mb 512 --lanes 512
