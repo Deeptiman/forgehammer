@@ -1,10 +1,11 @@
+use crate::cli::Config;
 use crate::core::eval_engine::{EvaluationConfig, EvaluationEngine};
 use crate::core::memory::{AllocationMode, HugePageBuffer};
 use crate::core::pagemap::PageMapInspector;
 use crate::core::transformer::{DramAddressBitConfig, DramAddressBitTransformer};
 use crate::ui::box_printer::BoxPrinter;
-use std::env;
 
+pub mod cli;
 pub mod core {
     pub mod eval_engine;
     pub mod kde;
@@ -17,49 +18,24 @@ pub mod ui {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // STAGE 0: Parse CLI Arguments
-    let args: Vec<String> = env::args().collect();
+    let config = Config::parse();
 
-    let mut verbose = false;
-    let mut mode_str = String::from("1gb");
-    let mut buffer_size_mb: usize = 512;
-    let mut target_lanes: usize = 512;
-
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--verbosity" | "-v" => {
-                verbose = true;
-            }
-            "--mode" if i + 1 < args.len() => {
-                mode_str = args[i + 1].clone();
-                i += 1;
-            }
-            "--buffer-size-mb" if i + 1 < args.len() => {
-                buffer_size_mb = args[i + 1].parse().unwrap_or(512);
-                i += 1;
-            }
-            "--lanes" if i + 1 < args.len() => {
-                target_lanes = args[i + 1].parse().unwrap_or(512);
-                i += 1;
-            }
-            _ => {}
-        }
-        i += 1;
+    // Use config fields directly
+    if config.verbose {
+        println!("Verbosity enabled");
     }
 
     // Print parsed CLI parameters via BoxPrinter
     let cli_ui = BoxPrinter::new(83);
     cli_ui.header("FORGEHAMMER DRAM MINING PIPELINE: CLI CONFIGS");
-    cli_ui.row("Verbosity Level", if verbose { "Enabled (Verbose)" } else { "Disabled" });
-    cli_ui.row("Allocation Mode", &mode_str);
-    cli_ui.row("Buffer Size", &format!("{} MB", buffer_size_mb));
-    cli_ui.row("Target Address Lanes", &format!("{} lanes", target_lanes));
+    cli_ui.row("Allocation Mode", &config.mode_str);
+    cli_ui.row("Buffer Size", &format!("{} MB", config.buffer_size_mb));
+    cli_ui.row("Target Address Lanes", &format!("{} lanes", config.target_lanes));
     cli_ui.footer();
 
     // STAGE 1: Memory Allocation & Physical Pinning
-    let size_bytes = buffer_size_mb * 1024 * 1024;
-    let alloc_mode = match mode_str.as_str() {
+    let size_bytes = config.buffer_size_mb * 1024 * 1024;
+    let alloc_mode = match config.mode_str.as_str() {
         "1gb" => AllocationMode::Explicit1GB,
         _ => AllocationMode::Explicit1GB,
     };
@@ -74,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let eval_config = EvaluationConfig {
         num_zones: 32,
         addresses_per_zone: 64,
-        target_lanes,
+        target_lanes: config.target_lanes,
         ..Default::default()
     };
 
