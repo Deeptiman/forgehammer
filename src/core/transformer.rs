@@ -84,10 +84,7 @@ impl DramAddressBitTransformer {
 
         // 3. Normalize Bit Attention Weights (0.0 to 1.0)
         let max_weight = bit_weights.iter().cloned().fold(0.0f64, f64::max).max(1e-6);
-        let normalized_weights: Vec<f64> = bit_weights
-            .iter()
-            .map(|&w| (w / max_weight).max(0.0))
-            .collect();
+        let normalized_weights: Vec<f64> = bit_weights.iter().map(|&w| (w / max_weight).max(0.0)).collect();
 
         // 4. Extract Physical Bank Decoding Bitmasks (Single & XOR Multi-Bit)
         let mut extracted_masks = Vec::new();
@@ -118,7 +115,10 @@ impl DramAddressBitTransformer {
         trans_ui.row("Conflict Pair Count", &format!("{} pairs", conflict_count));
         trans_ui.row("Cached PFN Lookups", &format!("{} addresses", pfn_cache.len()));
         trans_ui.row("KDE Valley Threshold (tau)", &format!("{} cycles", conflict_threshold));
-        trans_ui.row("Active Bit Cutoff Threshold", &format!("{:.2}", self.config.min_bit_weight_threshold));
+        trans_ui.row(
+            "Active Bit Cutoff Threshold",
+            &format!("{:.2}", self.config.min_bit_weight_threshold),
+        );
         trans_ui.row("Resolved DRAM Bank Masks", &format!("{} masks", extracted_masks.len()));
         trans_ui.divider();
 

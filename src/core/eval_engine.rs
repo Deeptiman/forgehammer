@@ -1,9 +1,9 @@
-use rayon::prelude::*;
-use rand::RngExt;
-use crate::core::memory::HugePageBuffer;
-use crate::core::pagemap::{PageMapFrameInfo, PageMapInspector, PageMapConfig};
 use crate::core::kde::{KdeConfig, KdeElector};
+use crate::core::memory::HugePageBuffer;
+use crate::core::pagemap::{PageMapConfig, PageMapFrameInfo, PageMapInspector};
 use crate::ui::box_printer::BoxPrinter;
+use rand::RngExt;
+use rayon::prelude::*;
 
 pub struct EvaluationConfig {
     pub num_zones: usize,
@@ -65,7 +65,10 @@ impl EvaluationEngine {
         eval_ui.row("Target Address Lanes", &format!("{}", config.target_lanes));
         eval_ui.row("Spatial Zones", &format!("{} zones", config.num_zones));
         eval_ui.row("Candidates / Zone", &format!("{} candidates", config.addresses_per_zone));
-        eval_ui.row("Total Probed Pairs", &format!("{}", config.num_zones * config.addresses_per_zone));
+        eval_ui.row(
+            "Total Probed Pairs",
+            &format!("{}", config.num_zones * config.addresses_per_zone),
+        );
         eval_ui.footer();
 
         // Step 2: Parallel Grouped Spatial Address Candidate Generation
@@ -85,12 +88,14 @@ impl EvaluationEngine {
                     for _ in 0..config.addresses_per_zone {
                         let page_idx = rng.random_range(start_page..end_page);
                         let intra_offset = (rng.random_range(0..(pagemap_config.page_size / 64)) * 64) as usize;
-                        let vaddr = base_vaddr + (page_idx * pagemap_config.page_size as usize) as u64 + intra_offset as u64;
+                        let vaddr =
+                            base_vaddr + (page_idx * pagemap_config.page_size as usize) as u64 + intra_offset as u64;
                         candidates.push(vaddr);
                     }
                 }
                 candidates
-            }).collect();
+            })
+            .collect();
 
         // Step 3: Parallel Timing Sweep across Spatial Zones
         let sampled_results: Vec<(u64, u64, u64)> = zones
@@ -106,14 +111,15 @@ impl EvaluationEngine {
                     pairs.push((ref_addr, cand_addr, addr_lat));
                 }
                 pairs
-            }).collect();
+            })
+            .collect();
 
         let raw_latencies: Vec<u64> = sampled_results.iter().map(|&(_, _, lat)| lat).collect();
 
         // Step 4: Run KDE Bimodal Valley Finder
         let kde_elector = KdeElector::new(config.kde_config);
-        let (conflict_threshold, peak_hit, peak_conflict, bandwidth) = kde_elector.
-            find_conflict_threshold(&raw_latencies);
+        let (conflict_threshold, peak_hit, peak_conflict, bandwidth) =
+            kde_elector.find_conflict_threshold(&raw_latencies);
 
         let raw_latencies_f64: Vec<f64> = raw_latencies.iter().map(|&l| l as f64).collect();
         let sampled_pairs_with_pdf: Vec<(u64, u64, u64, f64)> = sampled_results
@@ -121,12 +127,14 @@ impl EvaluationEngine {
             .map(|(vaddr_a, vaddr_b, lat)| {
                 let pdf_score = kde_elector.estimate_pdf(&raw_latencies_f64, lat as f64, bandwidth);
                 (vaddr_a, vaddr_b, lat, pdf_score)
-            }).collect();
+            })
+            .collect();
 
         let mut high_contention_addresses: Vec<(u64, u64, u64, f64)> = sampled_pairs_with_pdf
             .iter()
             .cloned()
-            .filter(|&(_, _, lat, _)| lat >= conflict_threshold).collect();
+            .filter(|&(_, _, lat, _)| lat >= conflict_threshold)
+            .collect();
 
         high_contention_addresses.sort_by(|a, b| b.2.cmp(&a.2));
 
@@ -160,8 +168,14 @@ impl EvaluationEngine {
         kde_ui.row("Resolved Hit Mode (Mode 1)", &format!("{:.1} cycles", peak_hit));
         kde_ui.row("Resolved Conflict Mode (Mode 2)", &format!("{:.1} cycles", peak_conflict));
         kde_ui.row("Calculated Valley Threshold (tau)", &format!("{} cycles", conflict_threshold));
-        kde_ui.row("Candidates Above Threshold", &format!("{} pairs", high_contention_addresses.len()));
-        kde_ui.row("Elected Orthogonal Lanes", &format!("{} / {}", elected_lanes.len(), config.target_lanes));
+        kde_ui.row(
+            "Candidates Above Threshold",
+            &format!("{} pairs", high_contention_addresses.len()),
+        );
+        kde_ui.row(
+            "Elected Orthogonal Lanes",
+            &format!("{} / {}", elected_lanes.len(), config.target_lanes),
+        );
         kde_ui.footer();
 
         Ok(EvaluationResult {

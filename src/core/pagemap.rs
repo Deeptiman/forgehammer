@@ -1,7 +1,7 @@
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use crate::core::memory::HugePageBuffer;
 use crate::ui::box_printer::BoxPrinter;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PageMapConfig {
@@ -89,8 +89,8 @@ pub struct PageMapInspector;
 impl PageMapInspector {
     pub fn read_raw_entry(vaddr: u64, config: &PageMapConfig) -> Result<u64, String> {
         let page_index = vaddr / config.page_size;
-        let mut file = File::open("/proc/self/pagemap")
-            .map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
+        let mut file =
+            File::open("/proc/self/pagemap").map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
 
         file.seek(SeekFrom::Start(page_index * 8))
             .map_err(|e| format!("Failed to seek pagemap entry: {}", e))?;
@@ -126,13 +126,34 @@ impl PageMapInspector {
         box_ui.row("Offset in Page", &format!("{:#010x}", base_info.offset_in_page));
         box_ui.row("Pagemap File Offset", &format!("{:#018x}", base_info.pagemap_entry_offset));
         box_ui.row("Raw Pagemap Entry", &format!("{:#018x}", base_info.raw_entry));
-        box_ui.row("  |- [Bit 63] Resident (R)", &format!("{} (Page is resident in physical RAM)", base_info.resident));
-        box_ui.row("  |- [Bit 62] Mlocked (M)", &format!("{} (Page is locked into RAM via mlock())", base_info.mlocked));
-        box_ui.row("  |- [Bit 61] Swapped (S)", &format!("{} (Page has been migrated to swap space)", base_info.swapped));
-        box_ui.row("  |- [Bit 60] File-Backup (F)", &format!("{} (Page is file-backed or shared mapping)", base_info.file_shared));
-        box_ui.row("  |- [Bit 56] Soft-Dirty (D)", &format!("{} (Page has been written to recently)", base_info.soft_dirty));
-        box_ui.row("  |- [Bit 55] Exclusive (E)", &format!("{} (Page has a single exclusive process owner)", base_info.exclusive));
-        box_ui.row("  |- [Bits 54-00] PFN", &format!("{:#014x} ({} dec)", base_info.pfn, base_info.pfn));
+        box_ui.row(
+            "  |- [Bit 63] Resident (R)",
+            &format!("{} (Page is resident in physical RAM)", base_info.resident),
+        );
+        box_ui.row(
+            "  |- [Bit 62] Mlocked (M)",
+            &format!("{} (Page is locked into RAM via mlock())", base_info.mlocked),
+        );
+        box_ui.row(
+            "  |- [Bit 61] Swapped (S)",
+            &format!("{} (Page has been migrated to swap space)", base_info.swapped),
+        );
+        box_ui.row(
+            "  |- [Bit 60] File-Backup (F)",
+            &format!("{} (Page is file-backed or shared mapping)", base_info.file_shared),
+        );
+        box_ui.row(
+            "  |- [Bit 56] Soft-Dirty (D)",
+            &format!("{} (Page has been written to recently)", base_info.soft_dirty),
+        );
+        box_ui.row(
+            "  |- [Bit 55] Exclusive (E)",
+            &format!("{} (Page has a single exclusive process owner)", base_info.exclusive),
+        );
+        box_ui.row(
+            "  |- [Bits 54-00] PFN",
+            &format!("{:#014x} ({} dec)", base_info.pfn, base_info.pfn),
+        );
         box_ui.divider();
         box_ui.row("Physical Frame Number", &format!("{:#018x}", base_info.pfn));
         box_ui.row("Physical Address", &format!("{:#018x}", base_info.physical_addr));
@@ -142,9 +163,15 @@ impl PageMapInspector {
         let summary_ui = BoxPrinter::new(74);
         summary_ui.header("PHYSICAL MEMORY RANGE SUMMARY");
         summary_ui.row("Virtual Slab Range", &format!("{:#018x} -> {:#018x}", base_virt, end_virt));
-        summary_ui.row("Physical Slab Range", &format!("{:#018x} -> {:#018x}", base_info.physical_addr, end_info.physical_addr));
+        summary_ui.row(
+            "Physical Slab Range",
+            &format!("{:#018x} -> {:#018x}", base_info.physical_addr, end_info.physical_addr),
+        );
         summary_ui.row("PFN Range", &format!("{:#014x} -> {:#014x}", base_info.pfn, end_info.pfn));
-        summary_ui.row("Total Pages (4KB)", &format!("{} ({:.2} MB)", total_pages, (size_bytes as f64) / (1024.0 * 1024.0)));
+        summary_ui.row(
+            "Total Pages (4KB)",
+            &format!("{} ({:.2} MB)", total_pages, (size_bytes as f64) / (1024.0 * 1024.0)),
+        );
         summary_ui.footer();
 
         // 3. Printing Page Table Entries
@@ -193,11 +220,7 @@ impl PageMapInspector {
                     let vaddr_str = format!("{:#018x}", page_vaddr);
                     let fault_str = format!("FAULT: {}", e);
 
-                    table_ui.table_row(&[
-                        (&page_str, 8),
-                        (&vaddr_str, 20),
-                        (&fault_str, 63),
-                    ]);
+                    table_ui.table_row(&[(&page_str, 8), (&vaddr_str, 20), (&fault_str, 63)]);
                 }
             }
         }
@@ -213,9 +236,7 @@ impl PageMapInspector {
         let info = PageMapFrameInfo::decode(vaddr, raw_entry, &config);
 
         if !info.resident {
-            return Err(format!(
-                "Virtual address {:#018x} is non-resident (swapped or unmapped)", vaddr
-            ));
+            return Err(format!("Virtual address {:#018x} is non-resident (swapped or unmapped)", vaddr));
         }
 
         Ok((info.physical_addr, info.pfn))
