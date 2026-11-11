@@ -8,8 +8,7 @@ pub fn compute_gf2_rank_and_basis(masks: &[u64]) -> (usize, Vec<u64>) {
         let bit_mask = 1u64 << bit;
 
         // Find a row with a 1 at the target bit position starting from current rank index
-        if let Some(pivot_idx) = (rank..basis.len())
-            .find(|&i| (basis[i] & bit_mask) != 0) {
+        if let Some(pivot_idx) = (rank..basis.len()).find(|&i| (basis[i] & bit_mask) != 0) {
             // Swap pivot row into current rank position
             basis.swap(rank, pivot_idx);
 
