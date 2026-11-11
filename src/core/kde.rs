@@ -1,5 +1,5 @@
-use std::f64::consts::PI;
 pub use crate::ui::box_printer::BoxPrinter;
+use std::f64::consts::PI;
 
 pub struct KdeConfig {
     pub grid_step: f64,
@@ -43,11 +43,7 @@ impl KdeElector {
         let q3_idx = (sorted.len() as f64 * 0.75) as usize;
         let iqr = sorted[q3_idx] - sorted[q1_idx];
 
-        let scale = if iqr > 0.0 {
-            std_dev.min(iqr / 1.34)
-        } else {
-            std_dev
-        };
+        let scale = if iqr > 0.0 { std_dev.min(iqr / 1.34) } else { std_dev };
 
         let bandwidth = 1.06 * scale * n.powf(-0.2);
         bandwidth.max(self.config.min_bandwidth)
