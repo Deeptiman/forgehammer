@@ -1,8 +1,8 @@
+use crate::core::pagemap::PageMapInspector;
+use clap::ValueEnum;
 use std::ffi::c_void;
 use std::io::Error;
 use std::ptr::NonNull;
-use clap::ValueEnum;
-use crate::core::pagemap::PageMapInspector;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AllocationMode {
@@ -138,7 +138,9 @@ impl HugePageBuffer {
             if raw_ptr == libc::MAP_FAILED {
                 let err_msg = match huge_shift {
                     21 => "Explicit 2MB Hugetlbfs allocation failed. Ensure 'sysctl vm.nr_hugepages' is configured.",
-                    30 => "Explicit 1GB Hugetlbfs allocation failed. Ensure 1GB hugepages are allocated in kernel boot params.",
+                    30 => {
+                        "Explicit 1GB Hugetlbfs allocation failed. Ensure 1GB hugepages are allocated in kernel boot params."
+                    }
                     _ => "Explicit Hugetlbfs allocation failed.",
                 };
                 return Err(format!("{} (OS Error: {})", err_msg, Error::last_os_error()));

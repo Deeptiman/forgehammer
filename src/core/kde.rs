@@ -1,5 +1,5 @@
-use std::f64::consts::PI;
 pub use crate::ui::box_printer::BoxPrinter;
+use std::f64::consts::PI;
 
 pub struct KdeConfig {
     pub grid_step: f64,
@@ -45,10 +45,13 @@ impl KdeElector {
         let inv_bandwidth = 1.0 / bandwidth;
         let norm_factor = 1.0 / (n * bandwidth * (2.0 * PI).sqrt());
 
-        let sum: f64 = samples.iter().map(|&s| {
-            let u = (x - s) * inv_bandwidth;
-            (-0.5 * u * u).exp()
-        }).sum();
+        let sum: f64 = samples
+            .iter()
+            .map(|&s| {
+                let u = (x - s) * inv_bandwidth;
+                (-0.5 * u * u).exp()
+            })
+            .sum();
         norm_factor * sum
     }
 
@@ -97,18 +100,22 @@ impl KdeElector {
         let mut min_density = f64::MAX;
 
         for (x, density) in grid_x.iter().zip(pdf_y.iter()) {
-            if *x > peak_hit && *x < peak_conflict {
-                if *density < min_density {
-                    min_density = *density;
-                    valley_x = *x;
-                }
+            if *x > peak_hit && *x < peak_conflict && *density < min_density {
+                min_density = *density;
+                valley_x = *x;
             }
         }
         (valley_x as u64, peak_hit, peak_conflict, bandwidth)
     }
 
-    pub fn print_kde_telemetry(threshold: u64, peak_hit: f64, peak_conflict: f64,
-                               bandwidth: f64, total_samples: usize, filtered_count: usize) {
+    pub fn print_kde_telemetry(
+        threshold: u64,
+        peak_hit: f64,
+        peak_conflict: f64,
+        bandwidth: f64,
+        total_samples: usize,
+        filtered_count: usize,
+    ) {
         let kde_box = BoxPrinter::new(74);
         kde_box.header("KDE LATENCY VARIANCE & BIMODAL FITTING");
         kde_box.row("Total Probed Candidates", &format!("{} pairs", total_samples));

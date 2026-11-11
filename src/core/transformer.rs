@@ -36,21 +36,22 @@ impl DramAddressBitTransformer {
         // 1. Pre-resolve PFNs into a lookup cache
         let mut pfn_cache: HashMap<u64, u64> = HashMap::new();
         for &(vaddr_a, vaddr_b, _, _) in sampled_pairs_with_pdf {
-            if !pfn_cache.contains_key(&vaddr_a) {
-                if let Ok((_, pfn)) = PageMapInspector::virtual_to_physical_silently(vaddr_a) {
-                    pfn_cache.insert(vaddr_a, pfn);
-                }
-            }
-            if !pfn_cache.contains_key(&vaddr_b) {
-                if let Ok((_, pfn)) = PageMapInspector::virtual_to_physical_silently(vaddr_b) {
-                    pfn_cache.insert(vaddr_b, pfn);
-                }
-            }
+            pfn_cache.entry(vaddr_a).or_insert_with(|| {
+                PageMapInspector::virtual_to_physical_silently(vaddr_a)
+                    .map(|(_, pfn)| pfn)
+                    .unwrap_or(0)
+            });
+
+            pfn_cache.entry(vaddr_b).or_insert_with(|| {
+                PageMapInspector::virtual_to_physical_silently(vaddr_b)
+                    .map(|(_, pfn)| pfn)
+                    .unwrap_or(0)
+            });
         }
 
         // 2. Accumulate weights for single PFN bits and pairwise XORs
         let mut bit_weights = [0.0f64; 64];
-        let mut pair_weights = vec![vec![0.0f64; 64]; 64];
+        let mut pair_weights = [[0.0f64; 64]; 64];
         let mut conflict_count = 0u64;
 
         for &(vaddr_a, vaddr_b, latency, pdf_score) in sampled_pairs_with_pdf {
@@ -61,19 +62,16 @@ impl DramAddressBitTransformer {
                     let phys_b = pfn_b << 12;
                     let xor_delta = (phys_a ^ phys_b) & !0xFFFu64;
 
-                    let mut active_bits = Vec::new();
-                    for bit in 12..64 {
+                    let active_bits: Vec<usize> = Vec::new();
+                    for (bit, weight) in bit_weights.iter_mut().enumerate().skip(12) {
                         if (xor_delta & (1u64 << bit)) != 0 {
-                            bit_weights[bit] += pdf_score;
-                            active_bits.push(bit);
+                            *weight += pdf_score;
                         }
                     }
 
                     // Co-occurrence accumulation for multi-bit XOR functions
-                    for i in 0..active_bits.len() {
-                        for j in (i + 1)..active_bits.len() {
-                            let b1 = active_bits[i];
-                            let b2 = active_bits[j];
+                    for (i, &b1) in active_bits.iter().enumerate() {
+                        for &b2 in active_bits.iter().skip(i + 1) {
                             pair_weights[b1][b2] += pdf_score;
                             pair_weights[b2][b1] += pdf_score;
                         }
@@ -84,10 +82,7 @@ impl DramAddressBitTransformer {
 
         // 3. Normalize Bit Attention Weights (0.0 to 1.0)
         let max_weight = bit_weights.iter().cloned().fold(0.0f64, f64::max).max(1e-6);
-        let normalized_weights: Vec<f64> = bit_weights
-            .iter()
-            .map(|&w| (w / max_weight).max(0.0))
-            .collect();
+        let normalized_weights: Vec<f64> = bit_weights.iter().map(|&w| (w / max_weight).max(0.0)).collect();
 
         // 4. Extract Physical Bank Decoding Bitmasks (Single & XOR Multi-Bit)
         let mut extracted_masks = Vec::new();
@@ -118,7 +113,10 @@ impl DramAddressBitTransformer {
         trans_ui.row("Conflict Pair Count", &format!("{} pairs", conflict_count));
         trans_ui.row("Cached PFN Lookups", &format!("{} addresses", pfn_cache.len()));
         trans_ui.row("KDE Valley Threshold (tau)", &format!("{} cycles", conflict_threshold));
-        trans_ui.row("Active Bit Cutoff Threshold", &format!("{:.2}", self.config.min_bit_weight_threshold));
+        trans_ui.row(
+            "Active Bit Cutoff Threshold",
+            &format!("{:.2}", self.config.min_bit_weight_threshold),
+        );
         trans_ui.row("Resolved DRAM Bank Masks", &format!("{} masks", extracted_masks.len()));
         trans_ui.divider();
 

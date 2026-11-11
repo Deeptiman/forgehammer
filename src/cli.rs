@@ -1,5 +1,5 @@
-use clap::Parser;
 use crate::core::memory::AllocationMode;
+use clap::Parser;
 
 #[derive(Parser, Debug)]
 #[command(
