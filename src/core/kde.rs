@@ -1,5 +1,5 @@
-pub use crate::ui::box_printer::BoxPrinter;
 use std::f64::consts::PI;
+pub use crate::ui::box_printer::BoxPrinter;
 
 pub struct KdeConfig {
     pub grid_step: f64,
@@ -36,7 +36,20 @@ impl KdeElector {
         let variance = samples.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
         let std_dev = variance.sqrt();
 
-        let bandwidth = 1.06 * std_dev * n.powf(-0.2);
+        // Interquartile Range (IQR) scale estimation: A = min(std_dev, IQR / 1.34)
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q1_idx = (sorted.len() as f64 * 0.25) as usize;
+        let q3_idx = (sorted.len() as f64 * 0.75) as usize;
+        let iqr = sorted[q3_idx] - sorted[q1_idx];
+
+        let scale = if iqr > 0.0 {
+            std_dev.min(iqr / 1.34)
+        } else {
+            std_dev
+        };
+
+        let bandwidth = 1.06 * scale * n.powf(-0.2);
         bandwidth.max(self.config.min_bandwidth)
     }
 
@@ -91,10 +104,19 @@ impl KdeElector {
             return (fallback_threshold, min_val, max_val, bandwidth);
         }
 
+        // Sort peaks by latency (X-axis)
         peaks.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
 
         let peak_hit = peaks[0].0;
-        let peak_conflict = peaks[peaks.len() - 1].0;
+
+        // Select peak_conflict from candidate peaks <= 5000 cycles (filtering SMI/NMI outlier peaks)
+        let peak_conflict = peaks
+            .iter()
+            .skip(1)
+            .filter(|(x, _)| *x <= 5000.0)
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .map(|(x, _)| *x)
+            .unwrap_or_else(|| peaks[peaks.len() - 1].0);
 
         let mut valley_x = peak_hit;
         let mut min_density = f64::MAX;
