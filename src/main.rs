@@ -5,6 +5,7 @@ use crate::core::transformer::{DramAddressBitConfig, DramAddressBitTransformer};
 use crate::ui::box_printer::BoxPrinter;
 use crate::cli::Config;
 
+pub mod cli;
 pub mod core {
     pub mod eval_engine;
     pub mod kde;
@@ -15,8 +16,6 @@ pub mod core {
 pub mod ui {
     pub mod box_printer;
 }
-
-pub mod cli;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::parse();
