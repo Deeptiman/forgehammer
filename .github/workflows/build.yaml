@@ -17,12 +17,21 @@ jobs:
     runs-on: self-hosted
 
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Compile Optimized Release Binary
+      - name: Check Code Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy Linter
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run Logic & Synthetic Tests (Unprivileged)
+        run: cargo test --lib --tests --verbose
+
+      - name: Build Optimized Release Binary
         run: cargo build --release
 
       - name: Run Bare-Metal DRAM Pipeline Test (Requires Sudo & 1GB HugePages)
         run: |
-          sudo ./target/release/forgehammer --verbosity --mode 1gb --buffer-size-mb 512 --lanes 512
+          sudo -E ./target/release/forgehammer --verbosity --mode 1gb --buffer-size-mb 512 --lanes 512
