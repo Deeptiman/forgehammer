@@ -136,7 +136,7 @@ impl EvaluationEngine {
             .filter(|&(_, _, lat, _)| lat >= conflict_threshold)
             .collect();
 
-        high_contention_addresses.sort_by(|a, b| b.2.cmp(&a.2));
+        high_contention_addresses.sort_by_key(|a| std::cmp::Reverse(a.2));
 
         // Step 5: GF(2) Gram-Schmidt Basis Elimination
         let mut elected_lanes = Vec::with_capacity(config.target_lanes);

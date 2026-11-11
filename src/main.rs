@@ -33,23 +33,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--verbosity" | "-v" => {
                 verbose = true;
             }
-            "--mode" => {
-                if i + 1 < args.len() {
-                    mode_str = args[i + 1].clone();
-                    i += 1;
-                }
+            "--mode" if i + 1 < args.len() => {
+                mode_str = args[i + 1].clone();
+                i += 1;
             }
-            "--buffer-size-mb" => {
-                if i + 1 < args.len() {
-                    buffer_size_mb = args[i + 1].parse().unwrap_or(512);
-                    i += 1;
-                }
+            "--buffer-size-mb" if i + 1 < args.len() => {
+                buffer_size_mb = args[i + 1].parse().unwrap_or(512);
+                i += 1;
             }
-            "--lanes" => {
-                if i + 1 < args.len() {
-                    target_lanes = args[i + 1].parse().unwrap_or(512);
-                    i += 1;
-                }
+            "--lanes" if i + 1 < args.len() => {
+                target_lanes = args[i + 1].parse().unwrap_or(512);
+                i += 1;
             }
             _ => {}
         }

@@ -100,11 +100,9 @@ impl KdeElector {
         let mut min_density = f64::MAX;
 
         for (x, density) in grid_x.iter().zip(pdf_y.iter()) {
-            if *x > peak_hit && *x < peak_conflict {
-                if *density < min_density {
-                    min_density = *density;
-                    valley_x = *x;
-                }
+            if *x > peak_hit && *x < peak_conflict && *density < min_density {
+                min_density = *density;
+                valley_x = *x;
             }
         }
         (valley_x as u64, peak_hit, peak_conflict, bandwidth)
