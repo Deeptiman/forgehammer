@@ -32,9 +32,6 @@ fn test_baremetal_pipeline_execution() -> Result<(), Box<dyn std::error::Error>>
         eval_res.conflict_threshold,
     )?;
 
-    assert!(
-        !masks.is_empty(),
-        "Pipeline failed to isolate non-zero DRAM bank masks!"
-    );
+    assert!(!masks.is_empty(), "Pipeline failed to isolate non-zero DRAM bank masks!");
     Ok(())
 }

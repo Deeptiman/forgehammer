@@ -28,29 +28,32 @@ fn test_kde_noise_and_outlier_rejection() {
     let config = KdeConfig::default();
     let kde = KdeElector::new(config);
 
-    let (tau_conflict, peak_hit, peak_conflict, bandwidth) =
-        kde.find_conflict_threshold(&sample_latencies);
+    let (tau_conflict, peak_hit, peak_conflict, bandwidth) = kde.find_conflict_threshold(&sample_latencies);
 
-    //  CASE-> 1: Silverman Bandwidth Stability 
+    //  CASE-> 1: Silverman Bandwidth Stability
     assert!(
         bandwidth > 10.0 && bandwidth < 120.0,
-        "Bandwidth h exploded due to outliers: {}", bandwidth
+        "Bandwidth h exploded due to outliers: {}",
+        bandwidth
     );
 
     //  CASE-> 2: Resolved Modal Peaks
     assert!(
         (peak_hit - 90.0).abs() < 40.0,
-        "Mode 1 (Hit Peak) shifted unexpectedly: {}", peak_hit
+        "Mode 1 (Hit Peak) shifted unexpectedly: {}",
+        peak_hit
     );
     assert!(
         (peak_conflict - 2100.0).abs() < 250.0,
-        "Mode 2 (Conflict Peak) shifted unexpectedly: {}", peak_conflict
+        "Mode 2 (Conflict Peak) shifted unexpectedly: {}",
+        peak_conflict
     );
 
     //  CASE-> 3: True Valley Threshold (tau_conflict)
     assert!(
         tau_conflict > 500 && tau_conflict < 1800,
-        "KDE Valley tau out of bimodal bounds despite outlier filtering: {} cycles", tau_conflict
+        "KDE Valley tau out of bimodal bounds despite outlier filtering: {} cycles",
+        tau_conflict
     );
 
     //  CASE-> 4: Outlier Density Suppression
@@ -67,7 +70,8 @@ fn test_kde_noise_and_outlier_rejection() {
     assert!(
         pdf_at_outlier < (pdf_at_conflict_peak * 0.01),
         "Outlier density at 15000 cycles ({}) was not suppressed relative to conflict peak ({})",
-        pdf_at_outlier, pdf_at_conflict_peak
+        pdf_at_outlier,
+        pdf_at_conflict_peak
     );
 }
 /// Computes the GF(2) matrix rank and extracts canonical basis vectors using Gaussian Elimination.
