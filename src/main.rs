@@ -1,9 +1,9 @@
+use crate::cli::Config;
 use crate::core::eval_engine::{EvaluationConfig, EvaluationEngine};
 use crate::core::memory::{AllocationMode, HugePageBuffer};
 use crate::core::pagemap::PageMapInspector;
 use crate::core::transformer::{DramAddressBitConfig, DramAddressBitTransformer};
 use crate::ui::box_printer::BoxPrinter;
-use crate::cli::Config;
 
 pub mod cli;
 pub mod core {
