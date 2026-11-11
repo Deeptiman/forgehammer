@@ -17,9 +17,7 @@ pub mod ui {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // ------------------------------------------------------------------------
     // STAGE 0: Parse CLI Arguments
-    // ------------------------------------------------------------------------
     let args: Vec<String> = env::args().collect();
 
     let mut verbose = false;
