@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, dev-branch ]
   pull_request:
-    branches: [ main, dev-branch ]
+    branches: [ main, dev-branch, run-rust-formatter]
 
 env:
   CARGO_TERM_COLOR: always
