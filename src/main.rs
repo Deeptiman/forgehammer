@@ -6,8 +6,8 @@ mod mining;
 mod timer;
 mod ui;
 
-use crate::core::memory::AllocationMode;
 use crate::cli::CliConfig;
+use crate::core::memory::AllocationMode;
 use crate::core::memory::HugePageBuffer;
 use crate::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
 use crate::mining::bank_function::BankAddressFunctions;
@@ -15,9 +15,7 @@ use crate::mining::bank_mapper::BankMapper;
 use crate::mining::row_address_functions::RowAddressFunctions;
 use crate::mining::verifier::BankConflictVerifier;
 use crate::ui::box_printer::BoxPrinter;
-use crate::ui::gate::{
-    evaluate_kde_gate, evaluate_solver_gate, evaluate_verification_gate, PhaseGateReport,
-};
+use crate::ui::gate::{PhaseGateReport, evaluate_kde_gate, evaluate_solver_gate, evaluate_verification_gate};
 
 fn main() {
     if let Err(err) = run() {
@@ -50,12 +48,7 @@ fn run() -> Result<(), String> {
         .iter()
         .filter(|&&l| l >= discovery.conflict_threshold)
         .count();
-    let min_pool_size = discovery
-        .bank_pools
-        .iter()
-        .map(|p| p.members.len())
-        .min()
-        .unwrap_or(0);
+    let min_pool_size = discovery.bank_pools.iter().map(|p| p.members.len()).min().unwrap_or(0);
 
     let kde_gate = evaluate_kde_gate(
         discovery.peak_hit,
@@ -80,18 +73,10 @@ fn run() -> Result<(), String> {
     };
     let buckets = BankMapper::partition_slab(&buffer, &functions, 4096, 128)?;
 
-    let verification = unsafe {
-        BankConflictVerifier::verify_buckets(
-            &buckets,
-            discovery.conflict_threshold,
-            cli.drama_rounds,
-            32,
-        )
-    };
-    let verify_gate = evaluate_verification_gate(
-        &verification.positive_conflict_ratios,
-        &verification.negative_conflict_ratios,
-    );
+    let verification =
+        unsafe { BankConflictVerifier::verify_buckets(&buckets, discovery.conflict_threshold, cli.drama_rounds, 32) };
+    let verify_gate =
+        evaluate_verification_gate(&verification.positive_conflict_ratios, &verification.negative_conflict_ratios);
 
     let verify_ok = verify_gate.is_ok();
     print_scorecard(&[kde_gate, solver_gate, verify_gate]);
@@ -115,10 +100,7 @@ fn run() -> Result<(), String> {
     summary_ui.row("Bank XOR Masks", &format!("{}", functions.xor_masks.len()));
     summary_ui.row("Row Mask", &format!("{:#010x}", row_functions.row_mask));
     summary_ui.row("Row Shift", &format!("bit {}", row_functions.row_shift));
-    summary_ui.row(
-        "Column Mask",
-        &format!("{:#010x}", row_functions.column_mask),
-    );
+    summary_ui.row("Column Mask", &format!("{:#010x}", row_functions.column_mask));
     summary_ui.footer();
 
     Ok(())

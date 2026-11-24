@@ -55,7 +55,7 @@ fn reduce_to_rref(mut rows: Vec<u64>, min_bit: usize, max_bit: usize) -> Vec<Bas
     for bit in min_bit..=max_bit {
         let bit_flag = 1u64 << bit;
 
-        let Some(pivot_idx) = rows.iter().position(|&r| (r & bit_flag) != 0) else  {
+        let Some(pivot_idx) = rows.iter().position(|&r| (r & bit_flag) != 0) else {
             continue;
         };
 
@@ -73,7 +73,7 @@ fn reduce_to_rref(mut rows: Vec<u64>, min_bit: usize, max_bit: usize) -> Vec<Bas
             }
         }
 
-        basis.push(BasisRow{
+        basis.push(BasisRow {
             pivot_bit: bit,
             row_bits: pivot_row,
         });
@@ -119,4 +119,3 @@ fn canonicalize_masks(masks: &mut Vec<u64>) {
     masks.sort_unstable();
     masks.dedup();
 }
-

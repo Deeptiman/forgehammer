@@ -38,8 +38,7 @@ impl RowAddressFunctions {
             }
 
             let target_phys = anchor.phys_addr ^ probe_delta;
-            if let Some(target_offset) =
-                Self::find_offset_for_phys(base_vaddr, size_bytes, anchor.offset, target_phys)?
+            if let Some(target_offset) = Self::find_offset_for_phys(base_vaddr, size_bytes, anchor.offset, target_phys)?
             {
                 let target_ptr = unsafe { base_ptr.add(target_offset) };
                 let lat = unsafe { measure_clean_pair(anchor.virt_addr, target_ptr, rounds) };
@@ -72,15 +71,13 @@ impl RowAddressFunctions {
         let subpage = (target_phys & 0xFFF) as usize;
         let target_pfn = target_phys >> 12;
 
-        let (_, anchor_pfn) =
-            PageMapInspector::virtual_to_physical_silently(base_vaddr + anchor_offset as u64)?;
+        let (_, anchor_pfn) = PageMapInspector::virtual_to_physical_silently(base_vaddr + anchor_offset as u64)?;
         let pfn_delta = target_pfn as i64 - anchor_pfn as i64;
         let candidate_page_offset = (anchor_offset as i64 & !0xFFF) + (pfn_delta << 12);
 
         if candidate_page_offset >= 0 && (candidate_page_offset as usize) < size_bytes {
             let cand_offset = (candidate_page_offset as usize) | subpage;
-            let (_, check_pfn) =
-                PageMapInspector::virtual_to_physical_silently(base_vaddr + cand_offset as u64)?;
+            let (_, check_pfn) = PageMapInspector::virtual_to_physical_silently(base_vaddr + cand_offset as u64)?;
             if check_pfn == target_pfn {
                 return Ok(Some(cand_offset));
             }

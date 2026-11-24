@@ -1,5 +1,5 @@
-use crate::timer::timer::measure_clean_pair;
 use crate::mining::bank_mapper::BankSignatureBucket;
+use crate::timer::timer::measure_clean_pair;
 use crate::ui::box_printer::BoxPrinter;
 
 pub struct BankVerificationReport {
@@ -10,14 +10,17 @@ pub struct BankVerificationReport {
 pub struct BankConflictVerifier;
 
 impl BankConflictVerifier {
-    pub unsafe fn verify_buckets(buckets: &[BankSignatureBucket],
-         tau: u64, rounds: u64, sample_pairs: usize,
+    pub unsafe fn verify_buckets(
+        buckets: &[BankSignatureBucket],
+        tau: u64,
+        rounds: u64,
+        sample_pairs: usize,
     ) -> BankVerificationReport {
         let mut positive_conflict_ratios = Vec::new();
         let mut negative_conflict_ratios = Vec::new();
 
         for bucket in buckets {
-            if bucket.addresses.len() <  2 {
+            if bucket.addresses.len() < 2 {
                 continue;
             }
             let anchor = bucket.addresses[0].virt_addr;
@@ -84,5 +87,3 @@ impl BankConflictVerifier {
         ui.footer();
     }
 }
-
-

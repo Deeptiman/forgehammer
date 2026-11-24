@@ -60,7 +60,8 @@ impl KdeElector {
             .map(|&s| {
                 let u = (x - s) * inv_bandwidth;
                 (-0.5 * u * u).exp()
-            }).sum();
+            })
+            .sum();
         norm_factor * sum
     }
 
@@ -105,10 +106,7 @@ impl KdeElector {
         }
 
         // Primary hit mode is the highest-density peak (~87.5% - 93.75% of samples)
-        let &(peak_hit, _) = peaks
-            .iter()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap();
+        let &(peak_hit, _) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
 
         // Conflict mode is the highest-density peak strictly to the right of peak_hit (+60 cyc min separation)
         let peak_conflict = peaks

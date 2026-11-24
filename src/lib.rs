@@ -2,8 +2,8 @@
 
 pub mod cli;
 pub mod core;
-pub mod ui;
 pub mod mining;
 pub mod timer;
+pub mod ui;
 
 pub use core::memory::HugePageBuffer;

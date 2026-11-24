@@ -1,11 +1,7 @@
 use std::arch::x86_64::{_mm_clflushopt, _mm_lfence, _mm_mfence, _rdtsc};
 
 #[inline]
-pub unsafe fn measure_alternating_latency(
-    ptr_a: *const u8,
-    ptr_b: *const u8,
-    rounds: u64,
-) -> u64 {
+pub unsafe fn measure_alternating_latency(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> u64 {
     unsafe {
         _mm_lfence();
         let start = _rdtsc();

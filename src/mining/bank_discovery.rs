@@ -1,10 +1,10 @@
-use rand::RngExt;
 use crate::core::kde::{KdeConfig, KdeElector};
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::{PageMapConfig, PageMapFrameInfo, PageMapInspector};
-use crate::timer::timer::measure_clean_pair;
 use crate::mining::bank_function::BankAddressFunctions;
+use crate::timer::timer::measure_clean_pair;
 use crate::ui::box_printer::BoxPrinter;
+use rand::RngExt;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BankAddress {
@@ -51,10 +51,7 @@ pub struct BankDiscoveryResult {
 pub struct BankDiscoveryEngine;
 
 impl BankDiscoveryEngine {
-    pub fn discover(
-        buffer: &HugePageBuffer,
-        config: BankDiscoveryConfig,
-    ) -> Result<BankDiscoveryResult, String> {
+    pub fn discover(buffer: &HugePageBuffer, config: BankDiscoveryConfig) -> Result<BankDiscoveryResult, String> {
         let base_vaddr = buffer.virtual_addr();
         let size_bytes = buffer.size();
         Self::verify_residency(base_vaddr)?;
@@ -62,21 +59,13 @@ impl BankDiscoveryEngine {
         let base_ptr = base_vaddr as *const u8;
         Self::print_header(base_vaddr, size_bytes, &config);
 
-        let raw_latencies = Self::sweep_latency_distribution(
-            base_ptr,
-            size_bytes,
-            config.calibration_samples,
-            config.drama_rounds,
-        );
+        let raw_latencies =
+            Self::sweep_latency_distribution(base_ptr, size_bytes, config.calibration_samples, config.drama_rounds);
 
         let elector = KdeElector::new(config.kde_config);
-        let (conflict_threshold, peak_hit, peak_conflict, bandwidth) =
-            elector.find_conflict_threshold(&raw_latencies);
+        let (conflict_threshold, peak_hit, peak_conflict, bandwidth) = elector.find_conflict_threshold(&raw_latencies);
 
-        let above_tau = raw_latencies
-            .iter()
-            .filter(|&&l| l >= conflict_threshold)
-            .count();
+        let above_tau = raw_latencies.iter().filter(|&&l| l >= conflict_threshold).count();
         KdeElector::print_kde_telemetry(
             conflict_threshold,
             peak_hit,
@@ -86,14 +75,8 @@ impl BankDiscoveryEngine {
             above_tau,
         );
 
-        let mut bank_pools = unsafe {
-            Self::seed_bank_anchors(
-                base_ptr,
-                size_bytes,
-                conflict_threshold,
-                config.drama_rounds,
-            )?
-        };
+        let mut bank_pools =
+            unsafe { Self::seed_bank_anchors(base_ptr, size_bytes, conflict_threshold, config.drama_rounds)? };
 
         unsafe {
             Self::populate_bank_pools(
@@ -135,10 +118,7 @@ impl BankDiscoveryEngine {
         Ok(())
     }
 
-    fn sweep_latency_distribution(
-        base_ptr: *const u8, slab_bytes: usize,
-        samples: usize, rounds: u64,
-    ) -> Vec<u64> {
+    fn sweep_latency_distribution(base_ptr: *const u8, slab_bytes: usize, samples: usize, rounds: u64) -> Vec<u64> {
         let mut rng = rand::rng();
         let total_lines = slab_bytes / 64;
         let mut latencies = Vec::with_capacity(samples);
@@ -149,17 +129,17 @@ impl BankDiscoveryEngine {
             if off_a == off_b {
                 continue;
             }
-            let latency = unsafe {
-                measure_clean_pair(base_ptr.add(off_a), base_ptr.add(off_b), rounds)
-            };
+            let latency = unsafe { measure_clean_pair(base_ptr.add(off_a), base_ptr.add(off_b), rounds) };
             latencies.push(latency);
         }
         latencies
     }
 
     unsafe fn seed_bank_anchors(
-        base_ptr: *const u8, slab_bytes: usize,
-        tau: u64, rounds: u64,
+        base_ptr: *const u8,
+        slab_bytes: usize,
+        tau: u64,
+        rounds: u64,
     ) -> Result<Vec<BankPool>, String> {
         let mut rng = rand::rng();
         let total_lines = slab_bytes / 64;
@@ -176,8 +156,9 @@ impl BankDiscoveryEngine {
             let ptr_a = unsafe { base_ptr.add(off_a) };
             let ptr_b = unsafe { base_ptr.add(off_b) };
 
-            if unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) } <= tau ||
-                unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) } <= tau {
+            if unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) } <= tau
+                || unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) } <= tau
+            {
                 consecutive_misses += 1;
                 continue;
             }
@@ -194,10 +175,8 @@ impl BankDiscoveryEngine {
                 let m0 = p.members[0].virt_addr;
                 let m1 = p.members[1].virt_addr;
                 unsafe {
-                    (measure_clean_pair(ptr_a, m0, rounds) > tau
-                        && measure_clean_pair(ptr_a, m1, rounds) > tau)
-                        || (measure_clean_pair(ptr_b, m0, rounds) > tau
-                        && measure_clean_pair(ptr_b, m1, rounds) > tau)
+                    (measure_clean_pair(ptr_a, m0, rounds) > tau && measure_clean_pair(ptr_a, m1, rounds) > tau)
+                        || (measure_clean_pair(ptr_b, m0, rounds) > tau && measure_clean_pair(ptr_b, m1, rounds) > tau)
                 }
             });
 
@@ -219,9 +198,12 @@ impl BankDiscoveryEngine {
     }
 
     unsafe fn populate_bank_pools(
-        base_ptr: *const u8, slab_bytes: usize,
-        pools: &mut [BankPool], tau: u64,
-        rounds: u64, targets_per_bank: usize,
+        base_ptr: *const u8,
+        slab_bytes: usize,
+        pools: &mut [BankPool],
+        tau: u64,
+        rounds: u64,
+        targets_per_bank: usize,
     ) -> Result<(), String> {
         let mut rng = rand::rng();
         let total_lines = slab_bytes / 64;
@@ -283,14 +265,8 @@ impl BankDiscoveryEngine {
         ui.row("Recovered XOR Masks", &format!("{}", xor_masks.len()));
         for (i, mask) in xor_masks.iter().enumerate() {
             let bits: Vec<u32> = (0..64).filter(|&b| (mask >> b) & 1 == 1).collect();
-            ui.row(
-                &format!(" Bank/Rank Mask [{i}]"),
-                &format!("{:#010x} (bits {:?}", mask, bits),
-            );
+            ui.row(&format!(" Bank/Rank Mask [{i}]"), &format!("{:#010x} (bits {:?}", mask, bits));
         }
         ui.footer();
     }
 }
-
-
-

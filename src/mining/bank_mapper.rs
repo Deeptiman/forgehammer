@@ -19,10 +19,11 @@ impl BankMapper {
     ) -> Result<Vec<BankSignatureBucket>, String> {
         let num_banks = 1usize << functions.xor_masks.len();
         let mut buckets: Vec<BankSignatureBucket> = (0..num_banks)
-            .map(|sig| BankSignatureBucket{
+            .map(|sig| BankSignatureBucket {
                 signature: sig,
                 addresses: Vec::with_capacity(max_per_bucket),
-            }).collect();
+            })
+            .collect();
 
         let base_vaddr = buffer.virtual_addr();
         let base_ptr = base_vaddr as *const u8;
@@ -39,7 +40,7 @@ impl BankMapper {
             let sig = functions.bank_signature(phys_addr);
 
             if buckets[sig].addresses.len() < max_per_bucket {
-                buckets[sig].addresses.push(BankAddress{
+                buckets[sig].addresses.push(BankAddress {
                     virt_addr: unsafe { base_ptr.add(offset) },
                     phys_addr,
                     offset,
@@ -50,6 +51,3 @@ impl BankMapper {
         Ok(buckets)
     }
 }
-
-
-

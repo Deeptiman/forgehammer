@@ -32,16 +32,10 @@ fn test_baremetal_pipeline_execution() -> Result<(), Box<dyn std::error::Error>>
     };
     let buckets = BankMapper::partition_slab(&buffer, &functions, 4096, 128)?;
 
-    let verification = unsafe {
-        BankConflictVerifier::verify_buckets(&buckets, discovery.conflict_threshold, 100, 32)
-    };
+    let verification = unsafe { BankConflictVerifier::verify_buckets(&buckets, discovery.conflict_threshold, 100, 32) };
     let avg_pos = verification.positive_conflict_ratios.iter().sum::<f64>()
         / verification.positive_conflict_ratios.len().max(1) as f64;
-    assert!(
-        avg_pos >= 0.85,
-        "Same-bank conflict ratio too low: {:.1}%",
-        avg_pos * 100.0
-    );
+    assert!(avg_pos >= 0.85, "Same-bank conflict ratio too low: {:.1}%", avg_pos * 100.0);
 
     let row_functions = unsafe {
         RowAddressFunctions::isolate(
@@ -53,10 +47,7 @@ fn test_baremetal_pipeline_execution() -> Result<(), Box<dyn std::error::Error>>
             29,
         )?
     };
-    assert_ne!(
-        row_functions.row_mask, 0,
-        "Pipeline failed to isolate non-zero DRAM row mask!"
-    );
+    assert_ne!(row_functions.row_mask, 0, "Pipeline failed to isolate non-zero DRAM row mask!");
 
     Ok(())
 }
