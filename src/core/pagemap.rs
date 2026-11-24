@@ -102,7 +102,7 @@ impl PageMapInspector {
         Ok(u64::from_le_bytes(entry_bytes))
     }
 
-    pub fn inspect_buffer_frames(huge_page_buffer: &HugePageBuffer) -> Result<(), String> {
+    pub fn inspect_buffer_frames(huge_page_buffer: &HugePageBuffer) -> Result<Vec<(usize, u64)>, String> {
         let config = PageMapConfig::default();
         let virtual_addr = huge_page_buffer.virtual_addr();
         let size_bytes = huge_page_buffer.size();
@@ -187,12 +187,18 @@ impl PageMapInspector {
         let table_ui = BoxPrinter::new(104);
         table_ui.table_header("PAGE TABLE ENTRIES & DATA PATTERN MATRIX", &table_cols);
 
+        let mut phys_mappings = Vec::with_capacity(total_pages);
+
         for i in 0..total_pages {
-            let page_vaddr = base_virt + (i * config.page_size as usize) as u64;
+            let offset = i * config.page_size as usize;
+            let page_vaddr = base_virt + offset as u64;
 
             match Self::read_raw_entry(page_vaddr, &config) {
                 Ok(raw_entry) => {
                     let info = PageMapFrameInfo::decode(page_vaddr, raw_entry, &config);
+                    // Record the (buffer_offset, physical_addr) pair for BankMapper
+                    phys_mappings.push((offset, info.physical_addr));
+
                     let raw_data = unsafe { *(page_vaddr as *const u64) };
 
                     if i < 10 || i >= total_pages - 5 {
@@ -227,7 +233,7 @@ impl PageMapInspector {
 
         table_ui.table_footer(&table_cols);
 
-        Ok(())
+        Ok(phys_mappings)
     }
 
     pub fn virtual_to_physical_silently(vaddr: u64) -> Result<(u64, u64), String> {
