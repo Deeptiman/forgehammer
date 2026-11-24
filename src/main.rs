@@ -1,21 +1,14 @@
-#![feature(simd_x86_clflushopt)]
-
-mod cli;
-mod core;
-mod mining;
-mod timer;
-mod ui;
-
-use crate::cli::CliConfig;
-use crate::core::memory::AllocationMode;
-use crate::core::memory::HugePageBuffer;
-use crate::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
-use crate::mining::bank_function::BankAddressFunctions;
-use crate::mining::bank_mapper::BankMapper;
-use crate::mining::row_address_functions::RowAddressFunctions;
-use crate::mining::verifier::BankConflictVerifier;
-use crate::ui::box_printer::BoxPrinter;
-use crate::ui::gate::{PhaseGateReport, evaluate_kde_gate, evaluate_solver_gate, evaluate_verification_gate};
+use forgehammer::cli::CliConfig;
+use forgehammer::core::memory::AllocationMode;
+use forgehammer::core::memory::HugePageBuffer;
+use forgehammer::core::pagemap::PageMapInspector;
+use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
+use forgehammer::mining::bank_function::BankAddressFunctions;
+use forgehammer::mining::bank_mapper::BankMapper;
+use forgehammer::mining::row_address_functions::RowAddressFunctions;
+use forgehammer::mining::verifier::BankConflictVerifier;
+use forgehammer::ui::box_printer::BoxPrinter;
+use forgehammer::ui::gate::{PhaseGateReport, evaluate_kde_gate, evaluate_solver_gate, evaluate_verification_gate};
 
 fn main() {
     if let Err(err) = run() {
@@ -33,6 +26,11 @@ fn run() -> Result<(), String> {
         _ => AllocationMode::Explicit1GB,
     };
     let buffer = HugePageBuffer::allocate(size_bytes, alloc_mode)?;
+
+    if cli.verbose {
+        PageMapInspector::inspect_buffer_frames(&buffer)?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 
     let discovery_cfg = BankDiscoveryConfig {
         calibration_samples: cli.calibration_samples,

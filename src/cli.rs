@@ -4,7 +4,6 @@ pub struct CliConfig {
     pub verbose: bool,
     pub mode_str: String,
     pub buffer_size_mb: usize,
-    pub target_lanes: usize,
     pub calibration_samples: usize,
     pub drama_rounds: u64,
     pub targets_per_bank: usize,
@@ -18,7 +17,6 @@ impl CliConfig {
         let mut verbose = false;
         let mut mode_str = String::from("1gb");
         let mut buffer_size_mb: usize = 512;
-        let mut target_lanes: usize = 512;
         let mut calibration_samples: usize = 512;
         let mut drama_rounds: u64 = 100;
         let mut targets_per_bank: usize = 32;
@@ -38,12 +36,6 @@ impl CliConfig {
                     buffer_size_mb = args[i + 1]
                         .parse()
                         .map_err(|_| format!("Invalid --buffer-size-mb value: {}", args[i + 1]))?;
-                    i += 1;
-                }
-                "--lanes" if i + 1 < args.len() => {
-                    target_lanes = args[i + 1]
-                        .parse()
-                        .map_err(|_| format!("Invalid --lanes value: {}", args[i + 1]))?;
                     i += 1;
                 }
                 "--samples" if i + 1 < args.len() => {
@@ -88,7 +80,6 @@ impl CliConfig {
             verbose,
             mode_str,
             buffer_size_mb,
-            target_lanes,
             calibration_samples,
             drama_rounds,
             targets_per_bank,

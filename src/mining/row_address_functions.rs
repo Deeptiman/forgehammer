@@ -2,7 +2,7 @@ use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
 use crate::mining::bank_discovery::BankAddress;
 use crate::mining::bank_function::BankAddressFunctions;
-use crate::timer::timer::measure_clean_pair;
+use crate::timer::latency::measure_clean_pair;
 
 pub struct RowAddressFunctions {
     pub row_mask: u64,
@@ -11,6 +11,9 @@ pub struct RowAddressFunctions {
 }
 
 impl RowAddressFunctions {
+    /// # Safety
+    /// `anchor.virt_addr` and every derived offset within `buffer` must point to valid,
+    /// resident, mapped memory readable for the duration of the latency measurements.
     pub unsafe fn isolate(
         buffer: &HugePageBuffer,
         anchor: &BankAddress,
@@ -41,8 +44,12 @@ impl RowAddressFunctions {
             if let Some(target_offset) = Self::find_offset_for_phys(base_vaddr, size_bytes, anchor.offset, target_phys)?
             {
                 let target_ptr = unsafe { base_ptr.add(target_offset) };
-                let lat = unsafe { measure_clean_pair(anchor.virt_addr, target_ptr, rounds) };
-                if lat > tau {
+                let min_lat = (0..3)
+                    .map(|_| unsafe { measure_clean_pair(anchor.virt_addr, target_ptr, rounds) })
+                    .min()
+                    .unwrap_or(0);
+
+                if min_lat > tau {
                     row_mask |= bit_flag;
                 }
             }
@@ -84,10 +91,5 @@ impl RowAddressFunctions {
         }
 
         Ok(None)
-    }
-
-    #[inline]
-    pub fn row_index(&self, phys_addr: u64) -> u64 {
-        (phys_addr & self.row_mask) >> self.row_shift
     }
 }

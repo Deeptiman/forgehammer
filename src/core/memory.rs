@@ -20,21 +20,11 @@ pub enum AllocationMode {
 pub struct HugePageBuffer {
     ptr: NonNull<u8>,
     size: usize,
-    phys_addr: u64,
-    mode: AllocationMode,
 }
 
 impl HugePageBuffer {
     pub fn virtual_addr(&self) -> u64 {
         self.ptr.as_ptr() as u64
-    }
-
-    pub fn physical_addr(&self) -> u64 {
-        self.phys_addr
-    }
-
-    pub fn size_mb(&self) -> usize {
-        self.size / (1024 * 1024)
     }
 
     pub fn size(&self) -> usize {
@@ -43,10 +33,6 @@ impl HugePageBuffer {
 
     pub fn as_ptr(&self) -> *mut u8 {
         self.ptr.as_ptr()
-    }
-
-    pub fn mode(&self) -> AllocationMode {
-        self.mode
     }
 
     /// Allocates memory buffer according to the chosen AllocationMode
@@ -86,14 +72,9 @@ impl HugePageBuffer {
         }
 
         // 3. Decode actual physical RAM base address silently (Not raw entry)
-        let (phys_addr, _pfn) = PageMapInspector::virtual_to_physical_silently(ptr.as_ptr() as u64)?;
+        let (_phys_addr, _pfn) = PageMapInspector::virtual_to_physical_silently(ptr.as_ptr() as u64)?;
 
-        Ok(Self {
-            ptr,
-            size: size_bytes,
-            phys_addr,
-            mode,
-        })
+        Ok(Self { ptr, size: size_bytes })
     }
 
     /// Conservative THP allocation using mmap + madvise.

@@ -1,5 +1,8 @@
 use std::arch::x86_64::{_mm_clflushopt, _mm_lfence, _mm_mfence, _rdtsc};
 
+/// # Safety
+/// Both `ptr_a` and `ptr_b` must be non-null, readable, and point to resident mapped memory
+/// supporting `read_volatile` and `_mm_clflushopt` without faulting.
 #[inline]
 pub unsafe fn measure_alternating_latency(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> u64 {
     unsafe {
@@ -23,6 +26,9 @@ pub unsafe fn measure_alternating_latency(ptr_a: *const u8, ptr_b: *const u8, ro
     }
 }
 
+/// # Safety
+/// Both `ptr_a` and `ptr_b` must be non-null, readable, and point to resident mapped memory
+/// supporting `read_volatile` and `_mm_clflushopt` without faulting.
 #[inline]
 pub unsafe fn measure_clean_pair(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> u64 {
     let m1 = unsafe { measure_alternating_latency(ptr_a, ptr_b, rounds) };

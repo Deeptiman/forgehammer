@@ -1,5 +1,5 @@
 use crate::mining::bank_mapper::BankSignatureBucket;
-use crate::timer::timer::measure_clean_pair;
+use crate::timer::latency::measure_clean_pair;
 use crate::ui::box_printer::BoxPrinter;
 
 pub struct BankVerificationReport {
@@ -10,6 +10,9 @@ pub struct BankVerificationReport {
 pub struct BankConflictVerifier;
 
 impl BankConflictVerifier {
+    /// # Safety
+    /// Every `BankAddress::virt_addr` inside `buckets` must be non-null, properly aligned,
+    /// and point to resident, mapped memory valid for volatile reads and `clflushopt`.
     pub unsafe fn verify_buckets(
         buckets: &[BankSignatureBucket],
         tau: u64,

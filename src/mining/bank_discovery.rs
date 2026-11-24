@@ -2,7 +2,7 @@ use crate::core::kde::{KdeConfig, KdeElector};
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::{PageMapConfig, PageMapFrameInfo, PageMapInspector};
 use crate::mining::bank_function::BankAddressFunctions;
-use crate::timer::timer::measure_clean_pair;
+use crate::timer::measure_clean_pair;
 use crate::ui::box_printer::BoxPrinter;
 use rand::RngExt;
 
@@ -14,7 +14,6 @@ pub struct BankAddress {
 }
 
 pub struct BankPool {
-    pub bank_id: usize,
     pub members: Vec<BankAddress>,
 }
 
@@ -43,7 +42,6 @@ pub struct BankDiscoveryResult {
     pub conflict_threshold: u64,
     pub peak_hit: f64,
     pub peak_conflict: f64,
-    pub bandwidth: f64,
     pub bank_pools: Vec<BankPool>,
     pub bank_xor_masks: Vec<u64>,
 }
@@ -99,7 +97,6 @@ impl BankDiscoveryEngine {
             conflict_threshold,
             peak_hit,
             peak_conflict,
-            bandwidth,
             bank_pools,
             bank_xor_masks: functions.xor_masks,
         })
@@ -163,14 +160,6 @@ impl BankDiscoveryEngine {
                 continue;
             }
 
-            // let already_known = pools.iter().any(|p| {
-            //     let anchor = p.members[0].virt_addr;
-            //     unsafe {
-            //         measure_clean_pair(ptr_a, anchor, rounds) > tau
-            //             || measure_clean_pair(ptr_b, anchor, rounds) > tau
-            //     }
-            // });
-
             let already_known = pools.iter().any(|p| {
                 let m0 = p.members[0].virt_addr;
                 let m1 = p.members[1].virt_addr;
@@ -186,7 +175,6 @@ impl BankDiscoveryEngine {
             }
 
             pools.push(BankPool {
-                bank_id: pools.len(),
                 members: vec![
                     Self::build_bank_address(base_ptr, off_a)?,
                     Self::build_bank_address(base_ptr, off_b)?,
