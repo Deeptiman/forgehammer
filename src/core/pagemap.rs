@@ -102,7 +102,7 @@ impl PageMapInspector {
         Ok(u64::from_le_bytes(entry_bytes))
     }
 
-    pub fn inspect_buffer_frames(huge_page_buffer: &HugePageBuffer) -> Result<(), String> {
+    pub fn inspect_buffer_frames(huge_page_buffer: &HugePageBuffer) -> Result<Vec<(usize, u64)>, String> {
         let config = PageMapConfig::default();
         let virtual_addr = huge_page_buffer.virtual_addr();
         let size_bytes = huge_page_buffer.size();
@@ -174,7 +174,7 @@ impl PageMapInspector {
         );
         summary_ui.footer();
 
-        // 3. Printing Page Table Entries
+        // 3. Printing Page Table Entries (single bulk read to avoid per-page syscalls and cache pollution)
         let table_cols = [
             ("Page #", 8),
             ("Virtual Address", 20),
@@ -187,47 +187,54 @@ impl PageMapInspector {
         let table_ui = BoxPrinter::new(104);
         table_ui.table_header("PAGE TABLE ENTRIES & DATA PATTERN MATRIX", &table_cols);
 
-        for i in 0..total_pages {
-            let page_vaddr = base_virt + (i * config.page_size as usize) as u64;
+        let mut pagemap_file =
+            File::open("/proc/self/pagemap").map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
+        let start_pagemap_offset = (base_virt / config.page_size) * 8;
+        pagemap_file
+            .seek(SeekFrom::Start(start_pagemap_offset))
+            .map_err(|e| format!("Failed to seek pagemap entry: {}", e))?;
 
-            match Self::read_raw_entry(page_vaddr, &config) {
-                Ok(raw_entry) => {
-                    let info = PageMapFrameInfo::decode(page_vaddr, raw_entry, &config);
-                    let raw_data = unsafe { *(page_vaddr as *const u64) };
+        let mut raw_entries = vec![0u8; total_pages * 8];
+        pagemap_file
+            .read_exact(&mut raw_entries)
+            .map_err(|e| format!("Failed to bulk-read pagemap entries: {}", e))?;
 
-                    if i < 10 || i >= total_pages - 5 {
-                        let page_str = format!("{}", i);
-                        let vaddr_str = format!("{:#018x}", info.virtual_addr);
-                        let phys_str = format!("{:#018x}", info.physical_addr);
-                        let pfn_str = format!("{:#012x}", info.pfn);
-                        let flags_str = info.flags_str();
-                        let data_str = format!("{:#018x}", raw_data);
+        let mut phys_mappings = Vec::with_capacity(total_pages);
 
-                        table_ui.table_row(&[
-                            (&page_str, 8),
-                            (&vaddr_str, 20),
-                            (&phys_str, 20),
-                            (&pfn_str, 14),
-                            (&flags_str, 9),
-                            (&data_str, 18),
-                        ]);
-                    } else if i == 10 {
-                        table_ui.table_ellipsis(&table_cols);
-                    }
-                }
-                Err(e) => {
-                    let page_str = format!("{}", i);
-                    let vaddr_str = format!("{:#018x}", page_vaddr);
-                    let fault_str = format!("FAULT: {}", e);
+        let (chunks, _) = raw_entries.as_chunks::<8>();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let offset = i * config.page_size as usize;
+            let page_vaddr = base_virt + offset as u64;
+            let raw_entry = u64::from_le_bytes(*chunk);
+            let info = PageMapFrameInfo::decode(page_vaddr, raw_entry, &config);
 
-                    table_ui.table_row(&[(&page_str, 8), (&vaddr_str, 20), (&fault_str, 63)]);
-                }
+            phys_mappings.push((offset, info.physical_addr));
+
+            if i < 10 || i >= total_pages - 5 {
+                let raw_data = unsafe { *(page_vaddr as *const u64) };
+                let page_str = format!("{}", i);
+                let vaddr_str = format!("{:#018x}", info.virtual_addr);
+                let phys_str = format!("{:#018x}", info.physical_addr);
+                let pfn_str = format!("{:#012x}", info.pfn);
+                let flags_str = info.flags_str();
+                let data_str = format!("{:#018x}", raw_data);
+
+                table_ui.table_row(&[
+                    (&page_str, 8),
+                    (&vaddr_str, 20),
+                    (&phys_str, 20),
+                    (&pfn_str, 14),
+                    (&flags_str, 9),
+                    (&data_str, 18),
+                ]);
+            } else if i == 10 {
+                table_ui.table_ellipsis(&table_cols);
             }
         }
 
         table_ui.table_footer(&table_cols);
 
-        Ok(())
+        Ok(phys_mappings)
     }
 
     pub fn virtual_to_physical_silently(vaddr: u64) -> Result<(u64, u64), String> {
