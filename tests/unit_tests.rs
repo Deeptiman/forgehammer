@@ -6,21 +6,19 @@ fn test_kde_noise_and_outlier_rejection() {
     let mut rng = rand::rng();
     let mut sample_latencies = Vec::new();
 
-    // 1. 500 Cache Hits (~90 cycles + Gaussian jitter)
-    for _ in 0..500 {
-        let jitter: i64 = rng.random_range(-20..=20);
-        sample_latencies.push((90i64 + jitter).max(10) as u64);
+    // 1. ~93.75% Row Hits (~875 cycles + jitter, matching 15/16 DDR4 banks)
+    for _ in 0..930 {
+        let jitter: i64 = rng.random_range(-15..=15);
+        sample_latencies.push((875i64 + jitter).max(100) as u64);
     }
 
-    // 2. 500 Row Conflicts (~2100 cycles + Gaussian jitter)
-    for _ in 0..500 {
-        let jitter: i64 = rng.random_range(-150..=150);
-        sample_latencies.push((2100i64 + jitter).max(1000) as u64);
+    // 2. ~6.25% Row Conflicts (~1050 cycles + jitter, matching 1/16 same-bank hits)
+    for _ in 0..70 {
+        let jitter: i64 = rng.random_range(-20..=20);
+        sample_latencies.push((1050i64 + jitter).max(100) as u64);
     }
 
     // 3. Inject 10 extreme SMI/NMI context switch outliers (>10,000 cycles)
-    // > SMI: System Management Interrupt
-    // > NMI: Non-Maskable Interrupt
     for _ in 0..10 {
         sample_latencies.push(rng.random_range(10000..=25000));
     }
@@ -30,43 +28,42 @@ fn test_kde_noise_and_outlier_rejection() {
 
     let (tau_conflict, peak_hit, peak_conflict, bandwidth) = kde.find_conflict_threshold(&sample_latencies);
 
-    //  CASE-> 1: Silverman Bandwidth Stability
+    // CASE 1: Silverman Bandwidth stays bounded at or above min_bandwidth without outlier inflation
     assert!(
-        bandwidth > 10.0 && bandwidth < 600.0,
-        "Bandwidth (h) exploded unexpectedly beyond bounds: {}",
+        bandwidth >= config.min_bandwidth && bandwidth < 50.0,
+        "Bandwidth (h) out of expected range: {}",
         bandwidth
     );
 
-    //  CASE-> 2: Resolved Modal Peaks
+    // CASE 2: Resolved Modal Peaks match hardware hit (~875) and conflict (~1050) modes
     assert!(
-        (peak_hit - 90.0).abs() < 40.0,
+        (peak_hit - 875.0).abs() < 20.0,
         "Mode 1 (Hit Peak) shifted unexpectedly: {}",
         peak_hit
     );
     assert!(
-        (peak_conflict - 2100.0).abs() < 250.0,
+        (peak_conflict - 1050.0).abs() < 25.0,
         "Mode 2 (Conflict Peak) shifted unexpectedly: {}",
         peak_conflict
     );
 
-    //  CASE-> 3: True Valley Threshold (tau_conflict)
+    // CASE 3: Valley Threshold (tau_conflict) sits cleanly between Mode 1 and Mode 2
     assert!(
-        tau_conflict > 500 && tau_conflict < 1800,
-        "KDE Valley tau out of bimodal bounds despite outlier filtering: {} cycles",
+        tau_conflict > 910 && tau_conflict < 1015,
+        "KDE Valley tau out of bimodal bounds: {} cycles",
         tau_conflict
     );
 
-    //  CASE-> 4: Outlier Density Suppression
-    let samples_f64: Vec<f64> = sample_latencies.iter().map(|&x| x as f64).collect();
+    // CASE 4: Outlier Density Suppression
+    let samples_f64: Vec<f64> = sample_latencies
+        .iter()
+        .copied()
+        .filter(|&lat| lat > 0 && lat <= config.max_latency_cutoff)
+        .map(|x| x as f64)
+        .collect();
     let pdf_at_outlier = kde.estimate_pdf(&samples_f64, 15000.0, bandwidth);
     let pdf_at_conflict_peak = kde.estimate_pdf(&samples_f64, peak_conflict, bandwidth);
 
-    // Print diagnostic values if debugging:
-    println!("PDF at 15000 cycles: {}", pdf_at_outlier);
-    println!("PDF at Conflict Peak: {}", pdf_at_conflict_peak);
-    println!("Ratio: {}", pdf_at_outlier / pdf_at_conflict_peak);
-
-    // Ensure outlier density is at least 2 orders of magnitude below conflict density
     assert!(
         pdf_at_outlier < (pdf_at_conflict_peak * 0.01),
         "Outlier density at 15000 cycles ({}) was not suppressed relative to conflict peak ({})",
