@@ -339,7 +339,7 @@ impl SameBankProbe {
     ) -> Self {
         let anchor_bank = bank_fns.bank_signature(anchor_phys);
         let target_flag = 1u64 << target_bit;
-        let uncompensated_bank = bank_fns.bank_signature(anchor_phys ^ target_flag);
+        let foreign_bank = bank_fns.bank_signature(anchor_phys ^ target_flag);
 
         let mut delta_mask = target_flag;
         let mut cancel_bits = Vec::new();
@@ -354,7 +354,7 @@ impl SameBankProbe {
                 format!("Set target b{:02}", target_bit),
                 format!("{:#010x}", delta_mask),
                 fmt_bit_list(delta_mask),
-                format!("B{:02}", uncompensated_bank),
+                format!("B{:02}", foreign_bank),
             ]);
         }
 
@@ -407,7 +407,7 @@ impl SameBankProbe {
         Self {
             target_bit,
             anchor_bank,
-            foreign_bank: uncompensated_bank,
+            foreign_bank,
             cancel_bits,
             delta_mask,
             probed_bank,
