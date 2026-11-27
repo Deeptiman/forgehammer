@@ -72,7 +72,7 @@ impl HugePageBuffer {
         }
 
         // 3. Decode actual physical RAM base address silently (Not raw entry)
-        let (_phys_addr, _pfn) = PageMapInspector::virtual_to_physical_silently(ptr.as_ptr() as u64)?;
+        let (_phys_addr, _pfn) = PageMapInspector::virtual_to_physical(ptr.as_ptr() as u64)?;
 
         Ok(Self { ptr, size: size_bytes })
     }

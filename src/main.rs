@@ -5,10 +5,12 @@ use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
 use forgehammer::mining::bank_function::BankAddressFunctions;
 use forgehammer::mining::bank_mapper::BankMapper;
-use forgehammer::mining::row_address_functions::RowAddressFunctions;
+use forgehammer::mining::ras_cas_layout::RasCasLayout;
 use forgehammer::mining::verifier::BankConflictVerifier;
 use forgehammer::ui::box_printer::BoxPrinter;
-use forgehammer::ui::gate::{PhaseGateReport, evaluate_kde_gate, evaluate_solver_gate, evaluate_verification_gate};
+use forgehammer::ui::gate::{
+    evaluate_kde_gate, evaluate_layout_gate, evaluate_solver_gate, evaluate_verification_gate, print_scorecard,
+};
 
 fn main() {
     if let Err(err) = run() {
@@ -70,46 +72,61 @@ fn run() -> Result<(), String> {
         xor_masks: discovery.bank_xor_masks.clone(),
     };
     let buckets = BankMapper::partition_slab(&buffer, &functions, 4096, 128)?;
+    BankMapper::print_buckets(&buckets, &functions, 128);
 
-    let verification =
-        unsafe { BankConflictVerifier::verify_buckets(&buckets, discovery.conflict_threshold, cli.drama_rounds, 32) };
+    let verification = BankConflictVerifier::validate_bank_partitions(
+        &buckets,
+        cli.calibration_samples,
+        cli.drama_rounds,
+        discovery.conflict_threshold,
+    );
     let verify_gate =
-        evaluate_verification_gate(&verification.positive_conflict_ratios, &verification.negative_conflict_ratios);
+        evaluate_verification_gate(&verification.same_bank_conflict_ratios, &verification.cross_bank_leakage_ratios);
+
+    let anchor = &buckets[0].addresses[0];
+    let bank_fns = functions;
+    let (layout, layout_score) = unsafe {
+        RasCasLayout::isolate(
+            &buffer,
+            anchor,
+            &bank_fns,
+            discovery.conflict_threshold,
+            cli.drama_rounds,
+            cli.max_address_bit,
+            cli.verbose,
+        )?
+    };
+
+    let sample = buckets[0].addresses.last().unwrap_or(anchor);
+    let coords = layout.decode(sample.phys_addr, &bank_fns);
+
+    let summary_ui = BoxPrinter::new(89);
+    summary_ui.header("DRAM BANK & RAS / CAS LAYOUT");
+    summary_ui.row("Bank XOR Masks", &format!("{}", bank_fns.xor_masks.len()));
+    summary_ui.row("RAS (Row) Mask", &format!("{:#010x} (bits 15..28)", layout.row_mask));
+    summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
+    summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..14)", layout.column_mask));
+    summary_ui.divider();
+    summary_ui.row("Sample Phys Address", &format!("{:#012x}", sample.phys_addr));
+    summary_ui.row("  |- Bank ID", &format!("B{:02} (dec {})", coords.bank, coords.bank));
+    summary_ui.row("  |- RAS Row", &format!("{:#06x} (row {})", coords.row, coords.row));
+    summary_ui.row("  |- CAS Column", &format!("{:#05x} (col {})", coords.column, coords.column));
+    summary_ui.row("  |- Cache-Line Offset", &format!("{} / 64 B (bits 0..5)", coords.byte_offset));
+    summary_ui.footer();
 
     let verify_ok = verify_gate.is_ok();
-    print_scorecard(&[kde_gate, solver_gate, verify_gate]);
+    let layout_gate = evaluate_layout_gate(&layout_score);
+    let layout_gate_ok = layout_gate.is_ok();
+
+    print_scorecard(&[kde_gate, solver_gate, verify_gate, layout_gate]);
     if !verify_ok {
         return Err("Aborting pipeline: Empirical bank verification gate failed.".into());
     }
 
-    let row_functions = unsafe {
-        RowAddressFunctions::isolate(
-            &buffer,
-            &buckets[0].addresses[0],
-            &functions,
-            discovery.conflict_threshold,
-            cli.drama_rounds,
-            cli.max_address_bit,
-        )?
-    };
-
-    let summary_ui = BoxPrinter::new(83);
-    summary_ui.header("DRAM BANK & ROW ADDRESS FUNCTIONS ISOLATED");
-    summary_ui.row("Bank XOR Masks", &format!("{}", functions.xor_masks.len()));
-    summary_ui.row("Row Mask", &format!("{:#010x}", row_functions.row_mask));
-    summary_ui.row("Row Shift", &format!("bit {}", row_functions.row_shift));
-    summary_ui.row("Column Mask", &format!("{:#010x}", row_functions.column_mask));
-    summary_ui.footer();
-
-    Ok(())
-}
-
-fn print_scorecard(reports: &[PhaseGateReport]) {
-    let ui = BoxPrinter::new(83);
-    ui.header("PIPELINE ACCEPTANCE SCORECARD");
-    ui.footer();
-    for report in reports {
-        report.print();
+    if !layout_gate_ok {
+        return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
     }
     println!();
+
+    Ok(())
 }

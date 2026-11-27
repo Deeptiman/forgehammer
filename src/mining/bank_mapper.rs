@@ -2,6 +2,7 @@ use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
 use crate::mining::bank_discovery::BankAddress;
 use crate::mining::bank_function::BankAddressFunctions;
+use crate::ui::box_table::BoxTable;
 
 pub struct BankSignatureBucket {
     pub signature: usize,
@@ -35,7 +36,7 @@ impl BankMapper {
                 break;
             }
             let vaddr = base_vaddr + offset as u64;
-            let (_phys_page, pfn) = PageMapInspector::virtual_to_physical_silently(vaddr)?;
+            let (_phys_page, pfn) = PageMapInspector::virtual_to_physical(vaddr)?;
             let phys_addr = (pfn << 12) | ((offset as u64) & 0xFFF);
             let sig = functions.bank_signature(phys_addr);
 
@@ -49,5 +50,49 @@ impl BankMapper {
             offset += stride_bytes;
         }
         Ok(buckets)
+    }
+
+    pub fn print_buckets(buckets: &[BankSignatureBucket], functions: &BankAddressFunctions, max_per_bucket: usize) {
+        let sig_bits = functions.xor_masks.len().max(1);
+        let mut table = BoxTable::new(
+            "MAPPED BANK SIGNATURE BUCKETS",
+            [
+                "#",
+                "Sig (Dec)",
+                "Sig (Bin)",
+                "Count",
+                "Target",
+                "First Virtual Addr",
+                "First Physical Addr",
+                "Offset Range",
+            ],
+        );
+
+        for (idx, bucket) in buckets.iter().enumerate() {
+            let count = bucket.addresses.len();
+            let sig_bin = format!("0b{:0width$b}", bucket.signature, width = sig_bits);
+
+            let (first_virt, first_phys, offset_span) = match (bucket.addresses.first(), bucket.addresses.last()) {
+                (Some(first), Some(last)) => (
+                    format!("{:#016x}", first.virt_addr as usize),
+                    format!("{:#018x}", first.phys_addr),
+                    format!("{:#x} .. {:#x}", first.offset, last.offset),
+                ),
+                _ => (String::from("-"), String::from("-"), String::from("empty")),
+            };
+
+            table.add_row([
+                format!("{}", idx + 1),
+                format!("B{:02} ({})", bucket.signature, bucket.signature),
+                sig_bin,
+                format!("{}", count),
+                format!("{}", max_per_bucket),
+                first_virt,
+                first_phys,
+                offset_span,
+            ]);
+        }
+
+        table.render();
     }
 }
