@@ -1,3 +1,8 @@
+use crate::mining::ras_cas_layout::LayoutScore;
+use crate::ui::box_table::BoxTable;
+
+const CACHE_LINE_BITS: u32 = 6;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GateVerdict {
     Pass,
@@ -23,22 +28,13 @@ pub struct PhaseGateReport {
     pub phase_name: &'static str,
     pub verdict: GateVerdict,
     pub accuracy_pct: f64,
-    pub detail: String,
+    pub primary_metric: String,
+    pub secondary_metric: String,
 }
 
 impl PhaseGateReport {
     pub fn is_ok(&self) -> bool {
         self.verdict.is_ok()
-    }
-
-    pub fn print(&self) {
-        println!(
-            "  {} {:<34} | Accuracy: {:>5.1}% | {}",
-            self.verdict.badge(),
-            self.phase_name,
-            self.accuracy_pct,
-            self.detail
-        );
     }
 }
 
@@ -59,9 +55,10 @@ pub fn evaluate_kde_gate(peak_hit: f64, peak_conflict: f64, above_tau: usize, to
         phase_name: "Phase 1: KDE Bimodal Separation",
         verdict,
         accuracy_pct: sep_score,
-        detail: format!(
-            "Gap: {:.1} cyc | Conflict Share: {:.1}% ({}/{})",
-            separation, conflict_pct, above_tau, total_samples
+        primary_metric: format!("Hit/Conflict Gap: {:.1} cycles", separation),
+        secondary_metric: format!(
+            "Row Conflict Rate: {:.1}% ({}/{} pairs)",
+            conflict_pct, above_tau, total_samples
         ),
     }
 }
@@ -84,14 +81,14 @@ pub fn evaluate_solver_gate(
         GateVerdict::Fail
     };
 
+    let pow2_label = if is_pow2 { "yes" } else { "no" };
+
     PhaseGateReport {
         phase_name: "Phase 2/3: Clustering & XOR Rank",
         verdict,
         accuracy_pct: fill_ratio.min(100.0),
-        detail: format!(
-            "Pools: {} (pow2={}) | Masks: {}/{} expected",
-            pool_count, is_pow2, mask_count, expected_masks
-        ),
+        primary_metric: format!("Bank Pools: {} found (power-of-2: {})", pool_count, pow2_label),
+        secondary_metric: format!("GF(2) XOR Basis: {} masks (expected {})", mask_count, expected_masks),
     }
 }
 
@@ -116,10 +113,69 @@ pub fn evaluate_verification_gate(pos_ratios: &[f64], neg_ratios: &[f64]) -> Pha
         phase_name: "Phase 4: Empirical Bank Verification",
         verdict,
         accuracy_pct,
-        detail: format!(
-            "Pos Conflict: {:.1}% | Max Neg Leakage: {:.1}%",
-            avg_pos * 100.0,
-            max_neg * 100.0
+        primary_metric: format!("Same-Bank Conflict Rate: {:.1}%", avg_pos * 100.0),
+        secondary_metric: format!("Cross-Bank Leakage: {:.1}% max", max_neg * 100.0),
+    }
+}
+
+pub fn evaluate_layout_gate(score: &LayoutScore) -> PhaseGateReport {
+    let verdict = if score.passed {
+        GateVerdict::Pass
+    } else if score.same_bank_lock_pct >= 90.0 && score.ras_bits > 0 && score.cas_bits > 0 {
+        GateVerdict::Warn
+    } else {
+        GateVerdict::Fail
+    };
+
+    let layout_state = if score.is_contiguous {
+        "contiguous"
+    } else {
+        "non-contiguous"
+    };
+
+    let cache_line_bytes = 1usize << CACHE_LINE_BITS;
+    let cas_start_bit = CACHE_LINE_BITS;
+    let cas_end_bit = score.ras_start_bit.saturating_sub(1);
+    let cas_cols = 1usize << score.cas_bits;
+    let ras_rows = 1usize << score.ras_bits;
+
+    PhaseGateReport {
+        phase_name: "Phase 5: RAS / CAS Layout",
+        verdict,
+        accuracy_pct: score.same_bank_lock_pct,
+        primary_metric: format!(
+            "CAS Slice [b{:02}..b{:02}]: {} bits ({} cols × {}B = {} KB)",
+            cas_start_bit, cas_end_bit, score.cas_bits, cas_cols, cache_line_bytes, score.row_buffer_kb
+        ),
+        secondary_metric: format!(
+            "RAS Slice [b{:02}..b{:02}]: {} bits ({} rows, {})",
+            score.ras_start_bit, score.ras_end_bit, score.ras_bits, ras_rows, layout_state
         ),
     }
+}
+
+pub fn print_scorecard(reports: &[PhaseGateReport]) {
+    let mut table = BoxTable::new(
+        "PIPELINE ACCEPTANCE SCORECARD",
+        [
+            "Status",
+            "Pipeline Phase",
+            "Score",
+            "Primary Metric",
+            "Secondary Metric",
+        ],
+    );
+
+    for r in reports {
+        table.add_row([
+            r.verdict.badge().to_string(),
+            r.phase_name.to_string(),
+            format!("{:>5.1}%", r.accuracy_pct),
+            r.primary_metric.clone(),
+            r.secondary_metric.clone(),
+        ]);
+    }
+
+    table.render();
+    println!();
 }

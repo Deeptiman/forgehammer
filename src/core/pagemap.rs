@@ -237,7 +237,7 @@ impl PageMapInspector {
         Ok(phys_mappings)
     }
 
-    pub fn virtual_to_physical_silently(vaddr: u64) -> Result<(u64, u64), String> {
+    pub fn virtual_to_physical(vaddr: u64) -> Result<(u64, u64), String> {
         let config = PageMapConfig::default();
         let raw_entry = Self::read_raw_entry(vaddr, &config)?;
         let info = PageMapFrameInfo::decode(vaddr, raw_entry, &config);

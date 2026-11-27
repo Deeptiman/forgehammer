@@ -3,7 +3,7 @@ use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
 use forgehammer::mining::bank_function::BankAddressFunctions;
 use forgehammer::mining::bank_mapper::BankMapper;
-use forgehammer::mining::row_address_functions::RowAddressFunctions;
+use forgehammer::mining::ras_cas_layout::RasCasLayout;
 use forgehammer::mining::verifier::BankConflictVerifier;
 
 #[test]
@@ -18,8 +18,8 @@ fn test_baremetal_pipeline_execution() -> Result<(), Box<dyn std::error::Error>>
     let discovery = BankDiscoveryEngine::discover(&buffer, discovery_cfg)?;
 
     assert!(
-        discovery.bank_pools.len() >= 4 && discovery.bank_pools.len().is_power_of_two(),
-        "Expected power-of-2 bank pools, got {}",
+        discovery.bank_pools.len() >= 4,
+        "Expected at least 4 bank pools, got {}",
         discovery.bank_pools.len()
     );
     assert!(
@@ -31,23 +31,30 @@ fn test_baremetal_pipeline_execution() -> Result<(), Box<dyn std::error::Error>>
         xor_masks: discovery.bank_xor_masks,
     };
     let buckets = BankMapper::partition_slab(&buffer, &functions, 4096, 128)?;
+    assert!(
+        buckets.len().is_power_of_two(),
+        "Expected power-of-2 mapped bank buckets, got {}",
+        buckets.len()
+    );
 
-    let verification = unsafe { BankConflictVerifier::verify_buckets(&buckets, discovery.conflict_threshold, 100, 32) };
-    let avg_pos = verification.positive_conflict_ratios.iter().sum::<f64>()
-        / verification.positive_conflict_ratios.len().max(1) as f64;
+    let verification = BankConflictVerifier::validate_bank_partitions(&buckets, 32, 100, discovery.conflict_threshold);
+    let avg_pos = verification.same_bank_conflict_ratios.iter().sum::<f64>()
+        / verification.cross_bank_leakage_ratios.len().max(1) as f64;
     assert!(avg_pos >= 0.85, "Same-bank conflict ratio too low: {:.1}%", avg_pos * 100.0);
 
-    let row_functions = unsafe {
-        RowAddressFunctions::isolate(
+    let (layout, score) = unsafe {
+        RasCasLayout::isolate(
             &buffer,
             &buckets[0].addresses[0],
             &functions,
             discovery.conflict_threshold,
             100,
             29,
+            false,
         )?
     };
-    assert_ne!(row_functions.row_mask, 0, "Pipeline failed to isolate non-zero DRAM row mask!");
+    assert_ne!(layout.row_mask, 0, "Pipeline failed to isolate non-zero DRAM row mask!");
+    assert!(score.passed, "RAS / CAS layout gate failed: {:?}", score.passed);
 
     Ok(())
 }
