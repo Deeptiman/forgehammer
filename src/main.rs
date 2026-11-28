@@ -1,6 +1,5 @@
 use forgehammer::cli::CliConfig;
-use forgehammer::core::memory::AllocationMode;
-use forgehammer::core::memory::HugePageBuffer;
+use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
 use forgehammer::mining::bank_function::BankAddressFunctions;
@@ -9,7 +8,8 @@ use forgehammer::mining::ras_cas_layout::RasCasLayout;
 use forgehammer::mining::verifier::BankConflictVerifier;
 use forgehammer::ui::box_printer::BoxPrinter;
 use forgehammer::ui::gate::{
-    evaluate_kde_gate, evaluate_layout_gate, evaluate_solver_gate, evaluate_verification_gate, print_scorecard,
+    evaluate_clustering_gate, evaluate_kde_gate, evaluate_layout_gate, evaluate_verification_gate,
+    evaluate_xor_basis_gate, print_scorecard,
 };
 
 fn main() {
@@ -48,7 +48,8 @@ fn run() -> Result<(), String> {
         .iter()
         .filter(|&&l| l >= discovery.conflict_threshold)
         .count();
-    let min_pool_size = discovery.bank_pools.iter().map(|p| p.members.len()).min().unwrap_or(0);
+    let total_clustered_addrs: usize = discovery.bank_pools.iter().map(|p| p.members.len()).sum();
+    let expected_banks = 1usize.checked_shl(discovery.bank_xor_masks.len() as u32).unwrap_or(0);
 
     let kde_gate = evaluate_kde_gate(
         discovery.peak_hit,
@@ -56,15 +57,10 @@ fn run() -> Result<(), String> {
         above_tau,
         discovery.raw_latencies.len(),
     );
-    let solver_gate = evaluate_solver_gate(
-        discovery.bank_pools.len(),
-        cli.targets_per_bank,
-        min_pool_size,
-        discovery.bank_xor_masks.len(),
-    );
+    let clustering_gate = evaluate_clustering_gate(discovery.bank_pools.len(), expected_banks, total_clustered_addrs);
 
-    if !kde_gate.is_ok() || !solver_gate.is_ok() {
-        print_scorecard(&[kde_gate, solver_gate]);
+    if !kde_gate.is_ok() || !clustering_gate.is_ok() {
+        print_scorecard(&[kde_gate, clustering_gate]);
         return Err("Aborting pipeline: Phase 1/2 bank discovery acceptance gate failed.".into());
     }
 
@@ -73,6 +69,13 @@ fn run() -> Result<(), String> {
     };
     let buckets = BankMapper::partition_slab(&buffer, &functions, 4096, 128)?;
     BankMapper::print_buckets(&buckets, &functions, 128);
+
+    let xor_basis_gate = evaluate_xor_basis_gate(&discovery.bank_xor_masks, buckets.len());
+
+    if !xor_basis_gate.is_ok() {
+        print_scorecard(&[kde_gate, clustering_gate, xor_basis_gate]);
+        return Err("Aborting pipeline: Phase 3 GF(2) XOR basis & mapping gate failed.".into());
+    }
 
     let verification = BankConflictVerifier::validate_bank_partitions(
         &buckets,
@@ -118,7 +121,7 @@ fn run() -> Result<(), String> {
     let layout_gate = evaluate_layout_gate(&layout_score);
     let layout_gate_ok = layout_gate.is_ok();
 
-    print_scorecard(&[kde_gate, solver_gate, verify_gate, layout_gate]);
+    print_scorecard(&[kde_gate, clustering_gate, xor_basis_gate, verify_gate, layout_gate]);
     if !verify_ok {
         return Err("Aborting pipeline: Empirical bank verification gate failed.".into());
     }

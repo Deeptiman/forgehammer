@@ -341,7 +341,7 @@ impl BankDiscoveryEngine {
         ui.row("Recovered XOR Masks", &format!("{}", xor_masks.len()));
         for (i, mask) in xor_masks.iter().enumerate() {
             let bits: Vec<u32> = (0..64).filter(|&b| (mask >> b) & 1 == 1).collect();
-            ui.row(&format!(" Bank/Rank Mask [{i}]"), &format!("{:#010x} (bits {:?}", mask, bits));
+            ui.row(&format!(" Bank/Rank Mask [{i}]"), &format!("{:#010x} (bits {:?})", mask, bits));
         }
         ui.footer();
     }

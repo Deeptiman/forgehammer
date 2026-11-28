@@ -92,6 +92,74 @@ pub fn evaluate_solver_gate(
     }
 }
 
+pub fn evaluate_clustering_gate(
+    discovered_pools: usize,
+    expected_pools: usize,
+    total_clustered_addrs: usize,
+) -> PhaseGateReport {
+    let coverage_pct = if expected_pools > 0 {
+        ((discovered_pools as f64 / expected_pools as f64) * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+
+    let is_pow2 = discovered_pools.is_power_of_two();
+    let verdict = if discovered_pools == expected_pools && is_pow2 {
+        GateVerdict::Pass
+    } else if discovered_pools >= (expected_pools * 3) / 4 {
+        GateVerdict::Warn
+    } else {
+        GateVerdict::Fail
+    };
+
+    let pow2_label = if is_pow2 { "yes" } else { "no" };
+
+    PhaseGateReport {
+        phase_name: "Phase 2: Bank Pool Clustering",
+        verdict,
+        accuracy_pct: coverage_pct,
+        primary_metric: format!(
+            "Initial Pools: {}/{} found (power-of-2: {})",
+            discovered_pools, expected_pools, pow2_label
+        ),
+        secondary_metric: format!(
+            "Seeded Anchors: {} addresses across {} pools",
+            total_clustered_addrs, discovered_pools
+        ),
+    }
+}
+
+pub fn evaluate_xor_basis_gate(xor_masks: &[u64], populated_buckets: usize) -> PhaseGateReport {
+    let xor_mask_count = xor_masks.len();
+    let expected_banks = 1usize.checked_shl(xor_mask_count as u32).unwrap_or(0);
+    let union_bits = xor_masks.iter().fold(0u64, |acc, &m| acc | m).count_ones();
+
+    let bucket_fill_pct = if expected_banks > 0 {
+        ((populated_buckets as f64 / expected_banks as f64) * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+
+    let verdict = if xor_mask_count >= 3 && populated_buckets == expected_banks {
+        GateVerdict::Pass
+    } else if xor_mask_count >= 3 && populated_buckets > 0 {
+        GateVerdict::Warn
+    } else {
+        GateVerdict::Fail
+    };
+
+    PhaseGateReport {
+        phase_name: "Phase 3: GF(2) XOR Basis & Mapping",
+        verdict,
+        accuracy_pct: bucket_fill_pct,
+        primary_metric: format!("GF(2) XOR Basis: {} masks ({} hashed addr bits)", xor_mask_count, union_bits),
+        secondary_metric: format!(
+            "Mapped Signatures: {}/{} bank buckets (2^{} = {})",
+            populated_buckets, expected_banks, xor_mask_count, expected_banks
+        ),
+    }
+}
+
 pub fn evaluate_verification_gate(pos_ratios: &[f64], neg_ratios: &[f64]) -> PhaseGateReport {
     let avg_pos = if pos_ratios.is_empty() {
         0.0

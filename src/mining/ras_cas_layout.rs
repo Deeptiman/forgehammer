@@ -93,10 +93,10 @@ impl RasCasLayout {
                     "Target",
                     "Step",
                     "Bank Mask",
-                    "Overlap",
+                    "Shared Bit",
                     "Parity",
                     "Action",
-                    "Delta Hex",
+                    "Delta Mask",
                     "Active Bits",
                     "Bank",
                 ],
@@ -358,8 +358,6 @@ impl SameBankProbe {
             ]);
         }
 
-        let last_mask_idx = bank_fns.xor_masks.len().saturating_sub(1);
-
         for (mask_idx, &xor_mask) in bank_fns.xor_masks.iter().enumerate() {
             let overlap = delta_mask & xor_mask;
             let overlap_ones = overlap.count_ones();
@@ -381,9 +379,9 @@ impl SameBankProbe {
 
             if let Some(ref mut t) = trace_table {
                 let current_bank = bank_fns.bank_signature(anchor_phys ^ delta_mask);
-                let branch = if mask_idx == last_mask_idx { "└─" } else { "├─" };
+                let branch = "├─";
                 let parity_str = if flips_bank {
-                    format!("ODD ({})", overlap_ones)
+                    format!("ODD  ({})", overlap_ones)
                 } else {
                     format!("EVEN ({})", overlap_ones)
                 };
