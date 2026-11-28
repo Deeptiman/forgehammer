@@ -20,7 +20,17 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let cli = CliConfig::parse()?;
+    let Some(cli) = CliConfig::parse()? else {
+        return Ok(());
+    };
+    cli.print_summary();
+
+    if unsafe { libc::geteuid() } != 0 {
+        return Err(
+            "Root privileges (CAP_SYS_ADMIN) are required to read PFNs from /proc/self/pagemap. Re-run with sudo."
+                .into(),
+        );
+    }
 
     let size_bytes = cli.buffer_size_mb * 1024 * 1024;
     let alloc_mode = match cli.mode_str.as_str() {
