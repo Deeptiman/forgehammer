@@ -58,8 +58,8 @@ impl BankMapper {
             "MAPPED BANK SIGNATURE BUCKETS",
             [
                 "#",
-                "Sig (Dec)",
-                "Sig (Bin)",
+                "Signature (Dec)",
+                "Signature (Bin)",
                 "Count",
                 "Target",
                 "First Virtual Addr",
@@ -83,7 +83,7 @@ impl BankMapper {
 
             table.add_row([
                 format!("{}", idx + 1),
-                format!("B{:02} ({})", bucket.signature, bucket.signature),
+                format!("B{:02} -> ({})", bucket.signature, bucket.signature),
                 sig_bin,
                 format!("{}", count),
                 format!("{}", max_per_bucket),
