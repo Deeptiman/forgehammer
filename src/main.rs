@@ -120,7 +120,7 @@ fn run() -> Result<(), String> {
     summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
     summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..14)", layout.column_mask));
     summary_ui.divider();
-    summary_ui.row("Sample Phys Address", &format!("{:#012x}", sample.phys_addr));
+    summary_ui.row("Sample Phys Address", &format!("0x{:012x}", sample.phys_addr));
     summary_ui.row("  |- Bank ID", &format!("B{:02} (dec {})", coords.bank, coords.bank));
     summary_ui.row("  |- RAS Row", &format!("{:#06x} (row {})", coords.row, coords.row));
     summary_ui.row("  |- CAS Column", &format!("{:#05x} (col {})", coords.column, coords.column));
