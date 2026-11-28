@@ -55,7 +55,7 @@ impl BankMapper {
     pub fn print_buckets(buckets: &[BankSignatureBucket], functions: &BankAddressFunctions, max_per_bucket: usize) {
         let sig_bits = functions.xor_masks.len().max(1);
         let mut table = BoxTable::new(
-            "MAPPED BANK SIGNATURE BUCKETS",
+            "BANK POOL PARTITIONED BY UNIQUE SIGNATURE",
             [
                 "#",
                 "Signature (Dec)",

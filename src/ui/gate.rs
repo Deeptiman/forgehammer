@@ -63,35 +63,6 @@ pub fn evaluate_kde_gate(peak_hit: f64, peak_conflict: f64, above_tau: usize, to
     }
 }
 
-pub fn evaluate_solver_gate(
-    pool_count: usize,
-    targets_per_bank: usize,
-    min_pool_size: usize,
-    mask_count: usize,
-) -> PhaseGateReport {
-    let is_pow2 = pool_count >= 4 && pool_count.is_power_of_two();
-    let expected_masks = if pool_count > 0 { pool_count.ilog2() as usize } else { 0 };
-    let fill_ratio = (min_pool_size as f64 / targets_per_bank.max(1) as f64) * 100.0;
-
-    let verdict = if is_pow2 && mask_count == expected_masks && min_pool_size == targets_per_bank {
-        GateVerdict::Pass
-    } else if pool_count >= 4 && mask_count > 0 {
-        GateVerdict::Warn
-    } else {
-        GateVerdict::Fail
-    };
-
-    let pow2_label = if is_pow2 { "yes" } else { "no" };
-
-    PhaseGateReport {
-        phase_name: "Phase 2/3: Clustering & XOR Rank",
-        verdict,
-        accuracy_pct: fill_ratio.min(100.0),
-        primary_metric: format!("Bank Pools: {} found (power-of-2: {})", pool_count, pow2_label),
-        secondary_metric: format!("GF(2) XOR Basis: {} masks (expected {})", mask_count, expected_masks),
-    }
-}
-
 pub fn evaluate_clustering_gate(
     discovered_pools: usize,
     expected_pools: usize,
