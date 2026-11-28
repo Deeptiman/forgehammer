@@ -1,5 +1,5 @@
 use crate::core::memory::HugePageBuffer;
-use crate::ui::box_printer::BoxPrinter;
+use crate::ui::box_table::BoxTable;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -117,75 +117,85 @@ impl PageMapInspector {
         let end_raw = Self::read_raw_entry(end_virt, &config)?;
         let end_info = PageMapFrameInfo::decode(end_virt, end_raw, &config);
 
-        // 1. Forensic Inspection Box
-        let box_ui = BoxPrinter::new(83);
-        box_ui.header("PAGEMAP ENTRY DECODING & BITMASK TELEMETRY");
-        box_ui.row("Virtual Address", &format!("{:#018x}", base_info.virtual_addr));
-        box_ui.row("Page Size", &format!("{:#010x} ({} dec)", config.page_size, config.page_size));
-        box_ui.row("Page Index", &format!("{:#018x}", base_info.page_index));
-        box_ui.row("Offset in Page", &format!("{:#010x}", base_info.offset_in_page));
-        box_ui.row("Pagemap File Offset", &format!("{:#018x}", base_info.pagemap_entry_offset));
-        box_ui.row("Raw Pagemap Entry", &format!("{:#018x}", base_info.raw_entry));
-        box_ui.row(
-            "  |- [Bit 63] Resident (R)",
+        // 1. Forensic Inspection Table
+        let mut pagemap_telemetry_ui = BoxTable::new("PAGEMAP ENTRY DECODING & PAGE FLAGS", ["Field", "Decoded Value"]);
+        pagemap_telemetry_ui.add_row(["Virtual Address", &format!("{:#018x}", base_info.virtual_addr)]);
+        pagemap_telemetry_ui.add_row([
+            "Page Size",
+            &format!("{:#010x} ({} dec)", config.page_size, config.page_size),
+        ]);
+        pagemap_telemetry_ui.add_row(["Page Index", &format!("{:#018x}", base_info.page_index)]);
+        pagemap_telemetry_ui.add_row(["Offset in Page", &format!("{:#010x}", base_info.offset_in_page)]);
+        pagemap_telemetry_ui.add_row([
+            "Pagemap File Offset",
+            &format!("{:#018x}", base_info.pagemap_entry_offset),
+        ]);
+        pagemap_telemetry_ui.add_row(["Raw Pagemap Entry", &format!("{:#018x}", base_info.raw_entry)]);
+        pagemap_telemetry_ui.add_row([
+            "  ├─ [Bit 63] Resident (R)",
             &format!("{} (Page is resident in physical RAM)", base_info.resident),
-        );
-        box_ui.row(
-            "  |- [Bit 62] Mlocked (M)",
+        ]);
+        pagemap_telemetry_ui.add_row([
+            "  ├─ [Bit 62] Mlocked (M)",
             &format!("{} (Page is locked into RAM via mlock())", base_info.mlocked),
-        );
-        box_ui.row(
-            "  |- [Bit 61] Swapped (S)",
+        ]);
+        pagemap_telemetry_ui.add_row([
+            "  ├─ [Bit 61] Swapped (S)",
             &format!("{} (Page has been migrated to swap space)", base_info.swapped),
-        );
-        box_ui.row(
-            "  |- [Bit 60] File-Backup (F)",
+        ]);
+        pagemap_telemetry_ui.add_row([
+            "  ├─ [Bit 60] File-Backup (F)",
             &format!("{} (Page is file-backed or shared mapping)", base_info.file_shared),
-        );
-        box_ui.row(
-            "  |- [Bit 56] Soft-Dirty (D)",
+        ]);
+        pagemap_telemetry_ui.add_row([
+            "  ├─ [Bit 56] Soft-Dirty (D)",
             &format!("{} (Page has been written to recently)", base_info.soft_dirty),
-        );
-        box_ui.row(
-            "  |- [Bit 55] Exclusive (E)",
+        ]);
+        pagemap_telemetry_ui.add_row([
+            "  ├─ [Bit 55] Exclusive (E)",
             &format!("{} (Page has a single exclusive process owner)", base_info.exclusive),
-        );
-        box_ui.row(
-            "  |- [Bits 54-00] PFN",
+        ]);
+        pagemap_telemetry_ui.add_row([
+            "  └─ [Bits 54-00] PFN",
             &format!("{:#014x} ({} dec)", base_info.pfn, base_info.pfn),
-        );
-        box_ui.divider();
-        box_ui.row("Physical Frame Number", &format!("{:#018x}", base_info.pfn));
-        box_ui.row("Physical Address", &format!("{:#018x}", base_info.physical_addr));
-        box_ui.footer();
+        ]);
+        pagemap_telemetry_ui.add_divider();
+        pagemap_telemetry_ui.add_row(["Physical Frame Number", &format!("{:#018x}", base_info.pfn)]);
+        pagemap_telemetry_ui.add_row(["Physical Address", &format!("{:#018x}", base_info.physical_addr)]);
+        pagemap_telemetry_ui.render();
 
-        // 2. Physical Memory Mapping Summary Box
-        let summary_ui = BoxPrinter::new(74);
-        summary_ui.header("PHYSICAL MEMORY RANGE SUMMARY");
-        summary_ui.row("Virtual Slab Range", &format!("{:#018x} -> {:#018x}", base_virt, end_virt));
-        summary_ui.row(
+        // 2. Physical Memory Mapping Summary Table
+        let mut summary_table = BoxTable::new("PHYSICAL MEMORY RANGE SUMMARY", ["Metric", "Range / Value"]);
+        summary_table.add_row([
+            "Virtual Slab Range",
+            &format!("{:#018x} -> {:#018x}", base_virt, end_virt),
+        ]);
+        summary_table.add_row([
             "Physical Slab Range",
             &format!("{:#018x} -> {:#018x}", base_info.physical_addr, end_info.physical_addr),
-        );
-        summary_ui.row("PFN Range", &format!("{:#014x} -> {:#014x}", base_info.pfn, end_info.pfn));
-        summary_ui.row(
+        ]);
+        summary_table.add_row([
+            "PFN Range",
+            &format!("{:#014x} -> {:#014x}", base_info.pfn, end_info.pfn),
+        ]);
+        summary_table.add_row([
             "Total Pages (4KB)",
             &format!("{} ({:.2} MB)", total_pages, (size_bytes as f64) / (1024.0 * 1024.0)),
+        ]);
+        summary_table.render();
+
+        // 3. Page Table Entries Matrix (single bulk read to avoid per-page syscalls and cache pollution)
+        let mut pte = BoxTable::new(
+            "PAGE TABLE ENTRIES & DATA PATTERN MATRIX",
+            [
+                "Page #",
+                "Virtual Address",
+                "Physical Address",
+                "Physical Frame Number (PFN)",
+                "[63...55]",
+                "Data Written In Page",
+            ],
         );
-        summary_ui.footer();
-
-        // 3. Printing Page Table Entries (single bulk read to avoid per-page syscalls and cache pollution)
-        let table_cols = [
-            ("Page #", 8),
-            ("Virtual Address", 20),
-            ("Physical Address", 20),
-            ("PFN", 14),
-            ("[63...55]", 9),
-            ("Data (Hex)", 18),
-        ];
-
-        let table_ui = BoxPrinter::new(104);
-        table_ui.table_header("PAGE TABLE ENTRIES & DATA PATTERN MATRIX", &table_cols);
 
         let mut pagemap_file =
             File::open("/proc/self/pagemap").map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
@@ -212,27 +222,19 @@ impl PageMapInspector {
 
             if i < 10 || i >= total_pages - 5 {
                 let raw_data = unsafe { *(page_vaddr as *const u64) };
-                let page_str = format!("{}", i);
-                let vaddr_str = format!("{:#018x}", info.virtual_addr);
-                let phys_str = format!("{:#018x}", info.physical_addr);
-                let pfn_str = format!("{:#012x}", info.pfn);
-                let flags_str = info.flags_str();
-                let data_str = format!("{:#018x}", raw_data);
-
-                table_ui.table_row(&[
-                    (&page_str, 8),
-                    (&vaddr_str, 20),
-                    (&phys_str, 20),
-                    (&pfn_str, 14),
-                    (&flags_str, 9),
-                    (&data_str, 18),
+                pte.add_row([
+                    format!("{}", i),
+                    format!("{:#018x}", info.virtual_addr),
+                    format!("{:#018x}", info.physical_addr),
+                    format!("{:#012x}", info.pfn),
+                    info.flags_str(),
+                    format!("{:#018x}", raw_data),
                 ]);
             } else if i == 10 {
-                table_ui.table_ellipsis(&table_cols);
+                pte.add_row(["...", "...", "...", "...", "...", "..."]);
             }
         }
-
-        table_ui.table_footer(&table_cols);
+        pte.render();
 
         Ok(phys_mappings)
     }

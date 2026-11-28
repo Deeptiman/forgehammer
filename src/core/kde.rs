@@ -138,7 +138,7 @@ impl KdeElector {
         filtered_count: usize,
     ) {
         let kde_box = BoxPrinter::new(83);
-        kde_box.header("KDE LATENCY VARIANCE & BIMODAL FITTING");
+        kde_box.header("LATENCY DISTRIBUTION & THRESHOLD USING KERNEL DENSITY ESTIMATION (KDE)");
         kde_box.row("Total Probed Candidates", &format!("{} pairs", total_samples));
         kde_box.row("Silverman Bandwidth (h)", &format!("{:.4}", bandwidth));
         kde_box.row("Resolved Hit Mode (Mode 1)", &format!("{:.1} cycles", peak_hit));

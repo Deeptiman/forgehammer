@@ -231,7 +231,7 @@ impl RasCasLayout {
 
     fn render_summary_table(results: &[BitProbeResult], max_address_bit: usize) {
         let mut table = BoxTable::new(
-            "RAS / CAS BIT ISOLATION TABLE",
+            "RAS / CAS LAYOUT MAPPING",
             [
                 "Test Bit",
                 "Anchor Bank",

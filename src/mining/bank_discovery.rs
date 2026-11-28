@@ -284,7 +284,7 @@ impl BankDiscoveryEngine {
 
     fn print_populated_pools(pools: &[BankPool], slab_bytes: usize, max_addrs_per_bank: usize) {
         let mut table = BoxTable::new(
-            "POPULATED BANK POOLS",
+            "DERIVED BANK POOLS",
             [
                 "#",
                 "Bank",
@@ -334,11 +334,19 @@ impl BankDiscoveryEngine {
     }
 
     fn print_summary(pools: &[BankPool], targets_per_bank: usize, xor_masks: &[u64]) {
-        let ui = BoxPrinter::new(100);
-        ui.header("EMPIRICAL BANK CLUSTERING & XOR FUNCTION TELEMETRY");
+        let ui = BoxPrinter::new(123);
+        ui.header("RECOVERED BANK XOR HASH FUNCTIONS");
         ui.row("Discovered Bank Pools", &format!("{} banks", pools.len()));
         ui.row("Targets / Bank Pool", &format!("{} addresses", targets_per_bank));
         ui.row("Recovered XOR Masks", &format!("{}", xor_masks.len()));
+        let mask_count = xor_masks.len();
+        let formula = format!(
+            "sig = Σ_XOR_MASKS{{i=0..{}}} [ ((phys_addr & mask[i]).count_ones() & 1) << i ]  (0..{} banks)",
+            mask_count.saturating_sub(1),
+            (1usize << mask_count).saturating_sub(1)
+        );
+        ui.row("Signature", &formula.to_string());
+
         for (i, mask) in xor_masks.iter().enumerate() {
             let bits: Vec<u32> = (0..64).filter(|&b| (mask >> b) & 1 == 1).collect();
             ui.row(&format!(" Bank/Rank Mask [{i}]"), &format!("{:#010x} (bits {:?})", mask, bits));

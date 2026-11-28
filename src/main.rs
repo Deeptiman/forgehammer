@@ -104,7 +104,7 @@ fn run() -> Result<(), String> {
     let coords = layout.decode(sample.phys_addr, &bank_fns);
 
     let summary_ui = BoxPrinter::new(89);
-    summary_ui.header("DRAM BANK & RAS / CAS LAYOUT");
+    summary_ui.header("DRAM BANK MASKS AND SAMPLE ADDRESS DECODER");
     summary_ui.row("Bank XOR Masks", &format!("{}", bank_fns.xor_masks.len()));
     summary_ui.row("RAS (Row) Mask", &format!("{:#010x} (bits 15..28)", layout.row_mask));
     summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
