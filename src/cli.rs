@@ -100,28 +100,16 @@ impl CliConfig {
             ));
         }
         if calibration_samples < 64 {
-            return Err(format!(
-                "--samples must be at least 64 (got {}).",
-                calibration_samples
-            ));
+            return Err(format!("--samples must be at least 64 (got {}).", calibration_samples));
         }
         if drama_rounds < 10 {
-            return Err(format!(
-                "--rounds must be at least 10 (got {}).",
-                drama_rounds
-            ));
+            return Err(format!("--rounds must be at least 10 (got {}).", drama_rounds));
         }
         if targets_per_bank < 4 {
-            return Err(format!(
-                "--targets-per-bank must be at least 4 (got {}).",
-                targets_per_bank
-            ));
+            return Err(format!("--targets-per-bank must be at least 4 (got {}).", targets_per_bank));
         }
         if !(6..=63).contains(&max_address_bit) {
-            return Err(format!(
-                "--max-bit must be between 6 and 63 (got {}).",
-                max_address_bit
-            ));
+            return Err(format!("--max-bit must be between 6 and 63 (got {}).", max_address_bit));
         }
 
         Ok(Some(Self {
@@ -140,11 +128,7 @@ impl CliConfig {
     pub fn print_summary(&self) {
         let size_bytes = self.buffer_size_mb * 1024 * 1024;
         let slab_bit_span = if size_bytes.is_power_of_two() {
-            format!(
-                "b00..b{} ({} MB)",
-                size_bytes.trailing_zeros() - 1,
-                self.buffer_size_mb
-            )
+            format!("b00..b{} ({} MB)", size_bytes.trailing_zeros() - 1, self.buffer_size_mb)
         } else {
             format!("{} MB ({} bytes)", self.buffer_size_mb, size_bytes)
         };
