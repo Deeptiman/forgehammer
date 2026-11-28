@@ -334,7 +334,7 @@ impl BankDiscoveryEngine {
     }
 
     fn print_summary(pools: &[BankPool], targets_per_bank: usize, xor_masks: &[u64]) {
-        let ui = BoxPrinter::new(120);
+        let ui = BoxPrinter::new(123);
         ui.header("RECOVERED BANK XOR HASH FUNCTIONS");
         ui.row("Discovered Bank Pools", &format!("{} banks", pools.len()));
         ui.row("Targets / Bank Pool", &format!("{} addresses", targets_per_bank));
