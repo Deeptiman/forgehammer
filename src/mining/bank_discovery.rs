@@ -261,9 +261,9 @@ impl BankDiscoveryEngine {
             for (anchor_idx, addr) in pool.members.iter().enumerate() {
                 let num_str = format!("{}", row_num);
                 let anchor_str = format!("A{}", anchor_idx);
-                let offset_str = format!("{:#010x}", addr.offset);
-                let virt_str = format!("{:#016x}", addr.virt_addr as usize);
-                let phys_str = format!("{:#016x}", addr.phys_addr);
+                let offset_str = format!("0x{:08x}", addr.offset);
+                let virt_str = format!("0x{:014x}", addr.virt_addr as usize);
+                let phys_str = format!("0x{:016x}", addr.phys_addr);
 
                 ui.table_row(&[
                     (&num_str, 5),
@@ -336,7 +336,7 @@ impl BankDiscoveryEngine {
     fn print_summary(pools: &[BankPool], targets_per_bank: usize, xor_masks: &[u64]) {
         let ui = BoxPrinter::new(123);
         ui.header("RECOVERED BANK XOR HASH FUNCTIONS");
-        ui.row("Discovered Bank Pools", &format!("{} banks", pools.len()));
+        ui.row("Initial Clustered Pools", &format!("{} banks", pools.len()));
         ui.row("Targets / Bank Pool", &format!("{} addresses", targets_per_bank));
         ui.row("Recovered XOR Masks", &format!("{}", xor_masks.len()));
         let mask_count = xor_masks.len();
