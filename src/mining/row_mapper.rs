@@ -107,7 +107,7 @@ impl RowMapper {
     }
 
     /// Select `sides` aggressor rows spaced by `row_spacing` inside the same bank.
-    /// Classic double-sided uses spacing=2 (aggressors around a victim).
+    /// Classic double-sided uses spacing >= 2 (aggressors around a victim).
     pub fn select_aggressors_with_victims(
         bank_rows: &[DecodedRow],
         row_spacing: u64,
