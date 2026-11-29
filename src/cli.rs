@@ -13,6 +13,7 @@ pub struct CliConfig {
     pub drama_rounds: u64,
     pub targets_per_bank: usize,
     pub max_address_bit: usize,
+    pub row_spacing: u64,
 }
 
 impl CliConfig {
@@ -32,6 +33,7 @@ impl CliConfig {
         let mut drama_rounds: u64 = 100;
         let mut targets_per_bank: usize = 32;
         let mut max_address_bit: usize = 29;
+        let mut row_spacing: u64 = 2;
 
         let mut i = 1;
         while i < args.len() {
@@ -75,6 +77,16 @@ impl CliConfig {
                     max_address_bit = args[i + 1]
                         .parse()
                         .map_err(|_| format!("Invalid --max-bit value: '{}'", args[i + 1]))?;
+                    i += 1;
+                }
+                "--row-spacing" if i + 1 < args.len() => {
+                    let v: u64 = args[i + 1]
+                        .parse()
+                        .map_err(|_| format!("Invalid --row-spacing value: '{}'", args[i + 1]))?;
+                    if v == 0 || v % 2 != 0 {
+                        return Err("--row-spacing must be a positive even number (2, 4, ...)".into());
+                    }
+                    row_spacing = v;
                     i += 1;
                 }
                 unknown => {
@@ -122,6 +134,7 @@ impl CliConfig {
             drama_rounds,
             targets_per_bank,
             max_address_bit,
+            row_spacing,
         }))
     }
 
@@ -186,6 +199,12 @@ impl CliConfig {
             if self.verbose { "enabled" } else { "disabled" },
             "[OK] Active",
         ]);
+        table.add_row([
+            "Distance between Aggressor rows",
+            "--row-spacing",
+            &format!("{}", self.row_spacing),
+            "[OK] >= 2 rows",
+        ]);
 
         table.render();
     }
@@ -200,6 +219,7 @@ impl CliConfig {
                --rounds <N>                 Alternating access rounds per pair [>= 10] (default: 100)\n  \
                --targets-per-bank <N>       Addresses collected per bank pool [>= 4] (default: 32)\n  \
                --max-bit <N>                Exclusive upper bit index for isolation [6..63] (default: 29)\n  \
+               --row-spacing <N>            Distance between two aggressor rows: must be even so a victim row exists between them\n  \
                --verbosity, -v              Enable detailed pagemap & probe builder trace tables"
         );
     }

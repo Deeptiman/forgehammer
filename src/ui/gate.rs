@@ -193,6 +193,44 @@ pub fn evaluate_layout_gate(score: &LayoutScore) -> PhaseGateReport {
     }
 }
 
+pub fn evaluate_row_mapping_gate(
+    rows_collected: usize,
+    rows_expected: usize,
+    spacing_available: bool,
+    aggressors: usize,
+    victims: usize,
+) -> PhaseGateReport {
+    let coverage = if rows_expected > 0 {
+        ((rows_collected as f64 / rows_expected as f64) * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+
+    let accuracy = if aggressors >= 2 && victims == 0 {
+        50.0
+    } else if aggressors >= 2 && victims >= 1 {
+        100.0
+    } else {
+        0.0
+    };
+
+    let verdict = if spacing_available && aggressors >= 2 && victims >= 1 {
+        GateVerdict::Pass
+    } else if rows_collected > 0 && !spacing_available && accuracy == 50.0 {
+        GateVerdict::Warn
+    } else {
+        GateVerdict::Fail
+    };
+
+    PhaseGateReport {
+        phase_name: "Phase 6: Row Mapping",
+        verdict,
+        accuracy_pct: accuracy,
+        primary_metric: format!("Rows collected: {}/{} ({:.0}%)", rows_collected, rows_expected, coverage),
+        secondary_metric: format!("Aggressors: {} Victims: {}", aggressors, victims),
+    }
+}
+
 pub fn print_scorecard(reports: &[PhaseGateReport]) {
     let mut table = BoxTable::new(
         "PIPELINE ACCEPTANCE SCORECARD",
