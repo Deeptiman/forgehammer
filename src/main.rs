@@ -5,11 +5,13 @@ use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngi
 use forgehammer::mining::bank_function::BankAddressFunctions;
 use forgehammer::mining::bank_mapper::BankMapper;
 use forgehammer::mining::ras_cas_layout::RasCasLayout;
+use forgehammer::mining::row_mapper::RowMapper;
 use forgehammer::mining::verifier::BankConflictVerifier;
 use forgehammer::ui::box_printer::BoxPrinter;
+use forgehammer::ui::box_table::BoxTable;
 use forgehammer::ui::gate::{
-    evaluate_clustering_gate, evaluate_kde_gate, evaluate_layout_gate, evaluate_verification_gate,
-    evaluate_xor_basis_gate, print_scorecard,
+    evaluate_clustering_gate, evaluate_kde_gate, evaluate_layout_gate, evaluate_row_mapping_gate,
+    evaluate_verification_gate, evaluate_xor_basis_gate, print_scorecard,
 };
 
 fn main() {
@@ -95,6 +97,10 @@ fn run() -> Result<(), String> {
     );
     let verify_gate =
         evaluate_verification_gate(&verification.same_bank_conflict_ratios, &verification.cross_bank_leakage_ratios);
+    let verify_ok = verify_gate.is_ok();
+    if !verify_ok {
+        return Err("Aborting pipeline: Empirical bank verification gate failed.".into());
+    }
 
     let anchor = &buckets[0].addresses[0];
     let bank_fns = functions;
@@ -127,17 +133,88 @@ fn run() -> Result<(), String> {
     summary_ui.row("  |- Cache-Line Offset", &format!("{} / 64 B (bits 0..5)", coords.byte_offset));
     summary_ui.footer();
 
-    let verify_ok = verify_gate.is_ok();
     let layout_gate = evaluate_layout_gate(&layout_score);
     let layout_gate_ok = layout_gate.is_ok();
-
-    print_scorecard(&[kde_gate, clustering_gate, xor_basis_gate, verify_gate, layout_gate]);
-    if !verify_ok {
-        return Err("Aborting pipeline: Empirical bank verification gate failed.".into());
-    }
-
     if !layout_gate_ok {
         return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
+    }
+
+    let target_bank = 0usize;
+    let row_size = 1usize << layout.row_shift;
+    let total_rows_in_slab = buffer.size() / row_size;
+    let banks = 1usize << bank_fns.xor_masks.len();
+    let rows_per_bank = total_rows_in_slab / banks;
+
+    let mut rows_collected = 0usize;
+    let mut spacing_available = false;
+    let mut aggressor_count = 0usize;
+    let mut victim_count = 0usize;
+
+    match RowMapper::collect_bank_rows(&buffer, &layout, &bank_fns, target_bank, rows_per_bank) {
+        Ok(rows) => {
+            rows_collected = rows.len();
+            let available = RowMapper::available_spacings(&rows);
+            spacing_available = available.iter().any(|(s, _)| *s == cli.row_spacing);
+
+            if available.is_empty() {
+                println!("    No even spacing has a midpoint victim in this bank");
+            } else if spacing_available {
+                if let Some((aggressors, victims)) = RowMapper::select_aggressors_with_victims(&rows, cli.row_spacing) {
+                    aggressor_count = aggressors.len();
+                    victim_count = victims.len();
+
+                    let mut table =
+                        BoxTable::new("ROW MAPPING: AGGRESSORS & VICTIM", ["Role", "Index", "Row", "Physical Address"]);
+
+                    for (i, a) in aggressors.iter().enumerate() {
+                        table.add_row([
+                            "Aggressor".to_string(),
+                            i.to_string(),
+                            format!("{:#06x}", a.coords.row),
+                            format!("0x{:016x}", a.address.phys_addr),
+                        ]);
+                    }
+                    for (i, v) in victims.iter().enumerate() {
+                        table.add_row([
+                            "Victim".to_string(),
+                            i.to_string(),
+                            format!("{:#06x}", v.coords.row),
+                            format!("0x{:016x}", v.address.phys_addr),
+                        ]);
+                    }
+                    table.render();
+                }
+            } else {
+                let mut table = BoxTable::new(
+                    &format!(
+                        "AVAILABLE ROW SPACINGS (requested with row_spacing [{}] not found)",
+                        cli.row_spacing
+                    ),
+                    ["Row Spacing", "Triples"],
+                );
+                for (spacing, count) in &available {
+                    table.add_row([spacing.to_string(), count.to_string()]);
+                }
+                table.render();
+            }
+        }
+        Err(e) => eprintln!("[WARN] Row mapping failed: {}", e),
+    }
+
+    let row_gate =
+        evaluate_row_mapping_gate(rows_collected, rows_per_bank, spacing_available, aggressor_count, victim_count);
+
+    print_scorecard(&[
+        kde_gate,
+        clustering_gate,
+        xor_basis_gate,
+        verify_gate,
+        layout_gate,
+        row_gate,
+    ]);
+
+    if victim_count == 0 {
+        return Err("Aborting pipeline: No Victim row found!".into());
     }
     println!();
 

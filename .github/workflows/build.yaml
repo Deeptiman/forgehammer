@@ -34,4 +34,4 @@ jobs:
 
       - name: Run Bare-Metal DRAM Pipeline Test (Requires Sudo & 1GB HugePages)
         run: |
-          sudo -E ./target/release/forgehammer --verbosity --mode 1gb --buffer-size-mb 512 --samples 512
+          sudo -E ./target/release/forgehammer --verbosity --mode 1gb --buffer-size-mb 512 --samples 512 --row-spacing 18
