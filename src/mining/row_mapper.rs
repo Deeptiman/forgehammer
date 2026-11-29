@@ -112,11 +112,12 @@ impl RowMapper {
         bank_rows: &[DecodedRow],
         row_spacing: u64,
     ) -> Option<(Vec<DecodedRow>, Vec<DecodedRow>)> {
-        let row_set: std::collections::HashSet<u64> = bank_rows.iter().map(|r| r.coords.row).collect();
+        let row_set: std::collections::HashSet<u64> =
+            bank_rows.iter().map(|r| r.coords.row).collect();
 
         for a in bank_rows {
-            let target = a.coords.row.saturating_add(row_spacing);
-            let mid = a.coords.row + row_spacing / 2;
+            let target = a.coords.row.checked_add(row_spacing)?;
+            let mid = a.coords.row.checked_add(row_spacing / 2)?;
 
             if row_set.contains(&target) && row_set.contains(&mid) {
                 let aggressors: Vec<DecodedRow> = bank_rows
@@ -124,7 +125,11 @@ impl RowMapper {
                     .filter(|r| r.coords.row == a.coords.row || r.coords.row == target)
                     .cloned()
                     .collect();
-                let victims: Vec<DecodedRow> = bank_rows.iter().filter(|r| r.coords.row == mid).cloned().collect();
+                let victims: Vec<DecodedRow> = bank_rows
+                    .iter()
+                    .filter(|r| r.coords.row == mid)
+                    .cloned()
+                    .collect();
                 return Some((aggressors, victims));
             }
         }
