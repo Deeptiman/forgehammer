@@ -6,14 +6,14 @@ use crate::mining::ras_cas_layout::{DramCoordinates, RasCasLayout};
 
 const CACHE_LINE: usize = 64;
 
-/// Full decoded DRAM location inside the contigous hugepage slabs.
+/// Full decoded DRAM location inside the contiguous hugepage slabs.
 #[derive(Debug, Clone)]
 pub struct DecodedRow {
     pub address: BankAddress,
     pub coords: DramCoordinates,
 }
 
-/// Fast contigous virtual to physical address translator for hugepage slabs.
+/// Fast contiguous virtual to physical address translator for hugepage slabs.
 pub struct ContiguousSlabMap {
     pub base_virt: u64,
     pub base_phys: u64,
