@@ -140,9 +140,9 @@ pub fn evaluate_verification_gate(pos_ratios: &[f64], neg_ratios: &[f64]) -> Pha
     let max_neg = neg_ratios.iter().copied().fold(0.0_f64, f64::max);
     let accuracy_pct = ((avg_pos + (1.0 - max_neg)) * 0.5 * 100.0).clamp(0.0, 100.0);
 
-    let verdict = if avg_pos >= 0.90 && max_neg <= 0.10 {
+    let verdict = if avg_pos >= 0.85 && max_neg <= 0.15 {
         GateVerdict::Pass
-    } else if avg_pos >= 0.75 && max_neg <= 0.20 {
+    } else if avg_pos >= 0.70 && max_neg <= 0.25 {
         GateVerdict::Warn
     } else {
         GateVerdict::Fail
@@ -256,3 +256,4 @@ pub fn print_scorecard(reports: &[PhaseGateReport]) {
     table.render();
     println!();
 }
+

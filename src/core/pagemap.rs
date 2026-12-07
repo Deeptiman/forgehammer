@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use crate::core::memory::HugePageBuffer;
 use crate::ui::box_table::BoxTable;
 use std::fs::File;
@@ -84,11 +86,49 @@ impl PageMapFrameInfo {
     }
 }
 
+pub struct MockPageMapGuard;
+
+thread_local! {
+    static MOCK_PAGEMAP: RefCell<Option<HashMap<u64, u64>>> = const { RefCell::new(None) };
+}
+
+impl Drop for MockPageMapGuard {
+    fn drop(&mut self) {
+        PageMapInspector::clear_mock_entries();
+    }
+}
+
 pub struct PageMapInspector;
 
 impl PageMapInspector {
+    /// Installs a map of `page_index (vaddr / page_size) -> raw_pagemap_u64`
+    /// so `read_raw_entry` and `inspect_buffer_frames` use synthetic entries
+    /// instead of `/proc/self/pagemap`.
+    pub fn set_mock_entries(entries: HashMap<u64, u64>) -> MockPageMapGuard {
+        MOCK_PAGEMAP.with(|cell| {
+            *cell.borrow_mut() = Some(entries);
+        });
+        MockPageMapGuard
+    }
+
+    pub fn clear_mock_entries() {
+        MOCK_PAGEMAP.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+
+    fn mock_raw_entry(page_index: u64) -> Option<u64> {
+        MOCK_PAGEMAP.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .and_then(|map| map.get(&page_index).copied())
+        })
+    }
     pub fn read_raw_entry(vaddr: u64, config: &PageMapConfig) -> Result<u64, String> {
         let page_index = vaddr / config.page_size;
+        if let Some(raw) = Self::mock_raw_entry(page_index) {
+            return Ok(raw);
+        }
         let mut file =
             File::open("/proc/self/pagemap").map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
 

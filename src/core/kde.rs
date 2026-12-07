@@ -1,5 +1,7 @@
-use crate::ui::box_printer::BoxPrinter;
 use std::f64::consts::PI;
+use rand::RngExt;
+use crate::timer::measure_clean_pair;
+use crate::ui::box_printer::BoxPrinter;
 
 #[derive(Clone, Copy, Debug)]
 pub struct KdeConfig {
@@ -18,6 +20,77 @@ impl Default for KdeConfig {
             bandwidth_scale: 0.55,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LatencyPercentiles {
+    pub p10: f64,
+    pub p25: f64,
+    pub p50: f64,
+    pub p75: f64,
+    pub p90: f64,
+}
+
+impl LatencyPercentiles {
+    pub fn from_samples(samples: &[f64]) -> Option<Self> {
+        if samples.is_empty() {
+            return None;
+        }
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+
+        let at = |q: f64| -> f64 {
+            let idx = ((sorted.len() - 1) as f64 * q).round() as usize;
+            sorted[idx.min(sorted.len() - 1)]
+        };
+
+        Some(Self {
+            p10: at(0.10),
+            p25: at(0.25),
+            p50: at(0.50),
+            p75: at(0.75),
+            p90: at(0.90),
+        })
+    }
+}
+
+/// Samples `samples` distinct 64-byte cache-line pairs across `[base_ptr, base_ptr + slab_bytes)`.
+///
+/// # Safety
+/// `base_ptr` must be non-null and valid for reads and cache-line flushes across `slab_bytes`.
+pub unsafe fn sweep_latency_distribution(
+    base_ptr: *const u8,
+    slab_bytes: usize,
+    samples: usize,
+    rounds: u64,
+) -> Vec<u64> {
+    let total_lines = slab_bytes / 64;
+    if total_lines < 2 || samples == 0 {
+        return Vec::new();
+    }
+
+    let mut rng = rand::rng();
+    let mut latencies = Vec::with_capacity(samples);
+    let max_attempts = samples.saturating_mul(8).max(16);
+    let mut attempts = 0usize;
+
+    while latencies.len() < samples && attempts < max_attempts {
+        attempts += 1;
+        let off_a = rng.random_range(0..total_lines) * 64;
+        let off_b = rng.random_range(0..total_lines) * 64;
+        if off_a == off_b {
+            continue;
+        }
+
+        let latency = unsafe {
+            let ptr_a = base_ptr.add(off_a);
+            let ptr_b = base_ptr.add(off_b);
+            measure_clean_pair(ptr_a, ptr_b, rounds)
+        };
+        latencies.push(latency);
+    }
+
+    latencies
 }
 
 pub struct KdeElector {
@@ -45,7 +118,11 @@ impl KdeElector {
         let q3_idx = (sorted.len() as f64 * 0.75) as usize;
         let iqr = sorted[q3_idx] - sorted[q1_idx];
 
-        let scale = if iqr > 0.0 { std_dev.min(iqr / 1.34) } else { std_dev };
+        let scale = if iqr > 0.0 {
+            std_dev.min(iqr / 1.34)
+        } else {
+            std_dev
+        };
         let bandwidth = self.config.bandwidth_scale * 1.06 * scale * n.powf(-0.2);
         bandwidth.max(self.config.min_bandwidth)
     }
@@ -81,6 +158,7 @@ impl KdeElector {
         let bandwidth = self.silverman_bandwidth(&filtered);
         let min_val = filtered.iter().copied().fold(f64::INFINITY, f64::min);
         let max_val = filtered.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let step = self.config.grid_step.max(0.5);
 
         let mut grid_x = Vec::new();
         let mut pdf_y = Vec::new();
@@ -88,7 +166,7 @@ impl KdeElector {
         while curr <= max_val {
             grid_x.push(curr);
             pdf_y.push(self.estimate_pdf(&filtered, curr, bandwidth));
-            curr += self.config.grid_step;
+            curr += step;
         }
 
         let mut peaks: Vec<(f64, f64)> = Vec::new();
@@ -105,10 +183,8 @@ impl KdeElector {
             return (fallback as u64, min_val, max_val, bandwidth);
         }
 
-        // Primary hit mode is the highest-density peak (~87.5% - 93.75% of samples)
         let &(peak_hit, _) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
 
-        // Conflict mode is the highest-density peak strictly to the right of peak_hit (+60 cyc min separation)
         let peak_conflict = peaks
             .iter()
             .filter(|&&(x, _)| x > peak_hit + 60.0)
@@ -116,7 +192,6 @@ impl KdeElector {
             .map(|&(x, _)| x)
             .unwrap_or(max_val);
 
-        // Locate minimum PDF density valley strictly between peak_hit and peak_conflict
         let mut valley_x = (peak_hit + peak_conflict) * 0.5;
         let mut min_density = f64::MAX;
         for (&x, &density) in grid_x.iter().zip(pdf_y.iter()) {
@@ -129,6 +204,43 @@ impl KdeElector {
         (valley_x as u64, peak_hit, peak_conflict, bandwidth)
     }
 
+    pub fn print_kde_telemetry_with_samples(
+        raw_latencies: &[u64],
+        threshold: u64,
+        peak_hit: f64,
+        peak_conflict: f64,
+        bandwidth: f64,
+        total_samples: usize,
+        filtered_count: usize,
+    ) {
+        let filtered_f64: Vec<f64> = raw_latencies
+            .iter()
+            .copied()
+            .filter(|&lat| lat > 0)
+            .map(|lat| lat as f64)
+            .collect();
+        let pct = LatencyPercentiles::from_samples(&filtered_f64);
+
+        let kde_box = BoxPrinter::new(83);
+        kde_box.header("LATENCY DISTRIBUTION & THRESHOLD USING KERNEL DENSITY ESTIMATION (KDE)");
+        kde_box.row("Total Probed Candidates", &format!("{} pairs", total_samples));
+        kde_box.row("Silverman Bandwidth (h)", &format!("{:.4}", bandwidth));
+        kde_box.row("Resolved Hit Mode (Mode 1)", &format!("{:.1} cycles", peak_hit));
+        kde_box.row("Resolved Conflict Mode (Mode 2)", &format!("{:.1} cycles", peak_conflict));
+        if let Some(p) = pct {
+            kde_box.row(
+                "Percentiles (p10/p25/p50/p75/p90)",
+                &format!(
+                    "{:.0} / {:.0} / {:.0} / {:.0} / {:.0} cycles",
+                    p.p10, p.p25, p.p50, p.p75, p.p90
+                ),
+            );
+        }
+        kde_box.row("Calculated Valley Threshold (tau)", &format!("{} cycles", threshold));
+        kde_box.row("Elected High-Contention Candidates", &format!("{} pairs", filtered_count));
+        kde_box.footer();
+    }
+
     pub fn print_kde_telemetry(
         threshold: u64,
         peak_hit: f64,
@@ -137,14 +249,14 @@ impl KdeElector {
         total_samples: usize,
         filtered_count: usize,
     ) {
-        let kde_box = BoxPrinter::new(83);
-        kde_box.header("LATENCY DISTRIBUTION & THRESHOLD USING KERNEL DENSITY ESTIMATION (KDE)");
-        kde_box.row("Total Probed Candidates", &format!("{} pairs", total_samples));
-        kde_box.row("Silverman Bandwidth (h)", &format!("{:.4}", bandwidth));
-        kde_box.row("Resolved Hit Mode (Mode 1)", &format!("{:.1} cycles", peak_hit));
-        kde_box.row("Resolved Conflict Mode (Mode 2)", &format!("{:.1} cycles", peak_conflict));
-        kde_box.row("Calculated Valley Threshold (tau)", &format!("{} cycles", threshold));
-        kde_box.row("Elected High-Contention Candidates", &format!("{} pairs", filtered_count));
-        kde_box.footer();
+        Self::print_kde_telemetry_with_samples(
+            &[],
+            threshold,
+            peak_hit,
+            peak_conflict,
+            bandwidth,
+            total_samples,
+            filtered_count,
+        );
     }
 }

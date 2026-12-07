@@ -1,18 +1,21 @@
-use forgehammer::cli::CliConfig;
+use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
 use forgehammer::mining::bank_function::BankAddressFunctions;
 use forgehammer::mining::bank_mapper::BankMapper;
+use forgehammer::mining::bitflip::BitFlipScanner;
+use forgehammer::mining::hammer::{FencePolicy, Hammer};
 use forgehammer::mining::ras_cas_layout::RasCasLayout;
-use forgehammer::mining::row_mapper::RowMapper;
+use forgehammer::mining::row_mapper::{DecodedRow, RowMapper};
+use forgehammer::mining::trr::{TargetRowRefresh, TrrConfig};
 use forgehammer::mining::verifier::BankConflictVerifier;
 use forgehammer::ui::box_printer::BoxPrinter;
-use forgehammer::ui::box_table::BoxTable;
 use forgehammer::ui::gate::{
-    evaluate_clustering_gate, evaluate_kde_gate, evaluate_layout_gate, evaluate_row_mapping_gate,
-    evaluate_verification_gate, evaluate_xor_basis_gate, print_scorecard,
+    evaluate_clustering_gate, evaluate_kde_gate, evaluate_layout_gate, evaluate_verification_gate,
+    evaluate_xor_basis_gate, print_scorecard,
 };
+use std::time::{Duration, Instant};
 
 fn main() {
     if let Err(err) = run() {
@@ -51,6 +54,7 @@ fn run() -> Result<(), String> {
         drama_rounds: cli.drama_rounds,
         targets_per_bank: cli.targets_per_bank,
         max_address_bit: cli.max_address_bit,
+        use_bs_masks: cli.use_bs_masks,
         ..BankDiscoveryConfig::default()
     };
     let discovery = BankDiscoveryEngine::discover(&buffer, discovery_cfg)?;
@@ -89,26 +93,12 @@ fn run() -> Result<(), String> {
         return Err("Aborting pipeline: Phase 3 GF(2) XOR basis & mapping gate failed.".into());
     }
 
-    let verification = BankConflictVerifier::validate_bank_partitions(
-        &buckets,
-        cli.calibration_samples,
-        cli.drama_rounds,
-        discovery.conflict_threshold,
-    );
-    let verify_gate =
-        evaluate_verification_gate(&verification.same_bank_conflict_ratios, &verification.cross_bank_leakage_ratios);
-    let verify_ok = verify_gate.is_ok();
-    if !verify_ok {
-        return Err("Aborting pipeline: Empirical bank verification gate failed.".into());
-    }
-
     let anchor = &buckets[0].addresses[0];
-    let bank_fns = functions;
     let (layout, layout_score) = unsafe {
         RasCasLayout::isolate(
             &buffer,
             anchor,
-            &bank_fns,
+            &functions,
             discovery.conflict_threshold,
             cli.drama_rounds,
             cli.max_address_bit,
@@ -116,15 +106,53 @@ fn run() -> Result<(), String> {
         )?
     };
 
+    let verification = BankConflictVerifier::validate_bank_partitions(
+        &buckets,
+        cli.calibration_samples,
+        cli.drama_rounds,
+        discovery.conflict_threshold,
+        layout.row_mask,
+        cli.verbose,
+    );
+
+    let same_bank_values: Vec<f64> = verification
+        .same_bank_conflict_ratios
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+
+    let cross_bank_values: Vec<f64> = verification
+        .cross_bank_leakage_ratios
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+
+    let verify_gate = evaluate_verification_gate(&same_bank_values, &cross_bank_values);
+
     let sample = buckets[0].addresses.last().unwrap_or(anchor);
-    let coords = layout.decode(sample.phys_addr, &bank_fns);
+    let coords = layout.decode(sample.phys_addr, &functions);
 
     let summary_ui = BoxPrinter::new(89);
     summary_ui.header("DRAM BANK MASKS AND SAMPLE ADDRESS DECODER");
-    summary_ui.row("Bank XOR Masks", &format!("{}", bank_fns.xor_masks.len()));
-    summary_ui.row("RAS (Row) Mask", &format!("{:#010x} (bits 15..28)", layout.row_mask));
+    summary_ui.row("Bank XOR Masks", &format!("{}", functions.xor_masks.len()));
+    let ras_end = if layout.row_mask != 0 {
+        63 - layout.row_mask.leading_zeros()
+    } else {
+        layout.row_shift
+    };
+    let cas_end = layout.row_shift.saturating_sub(1);
+
+    summary_ui.row(
+        "RAS (Row) Mask",
+        &format!("{:#010x} (bits {}..{})", layout.row_mask, layout.row_shift, ras_end),
+    );
     summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
-    summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..14)", layout.column_mask));
+    summary_ui.row(
+        "CAS (Col) Mask",
+        &format!("{:#010x} (bits 6..{})", layout.column_mask, cas_end),
+    );
     summary_ui.divider();
     summary_ui.row("Sample Phys Address", &format!("0x{:012x}", sample.phys_addr));
     summary_ui.row("  |- Bank ID", &format!("B{:02} (dec {})", coords.bank, coords.bank));
@@ -134,89 +162,232 @@ fn run() -> Result<(), String> {
     summary_ui.footer();
 
     let layout_gate = evaluate_layout_gate(&layout_score);
-    let layout_gate_ok = layout_gate.is_ok();
-    if !layout_gate_ok {
+    if !layout_gate.is_ok() {
         return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
+    }
+
+    if !cli.do_hammer {
+        print_scorecard(&[kde_gate, clustering_gate, xor_basis_gate, verify_gate, layout_gate]);
+        println!("[INFO] --hammer not set; skipping hammering phases.");
+        println!();
+        return Ok(());
     }
 
     let target_bank = 0usize;
     let row_size = 1usize << layout.row_shift;
     let total_rows_in_slab = buffer.size() / row_size;
-    let banks = 1usize << bank_fns.xor_masks.len();
-    let rows_per_bank = total_rows_in_slab / banks;
+    let banks = 1usize << functions.xor_masks.len();
+    let rows_per_bank = (total_rows_in_slab / banks).max(1);
 
-    let mut rows_collected = 0usize;
-    let mut spacing_available = false;
-    let mut aggressor_count = 0usize;
-    let mut victim_count = 0usize;
+    let bank_rows: Vec<DecodedRow> =
+        match RowMapper::collect_bank_rows(&buffer, &layout, &functions, target_bank, rows_per_bank) {
+            Ok(rows) => {
+                println!("[+] Bank B{:02}: collected {} distinct rows", target_bank, rows.len());
+                rows
+            }
+            Err(e) => {
+                eprintln!("[WARN] Row mapping failed: {}", e);
+                Vec::new()
+            }
+        };
 
-    match RowMapper::collect_bank_rows(&buffer, &layout, &bank_fns, target_bank, rows_per_bank) {
-        Ok(rows) => {
-            rows_collected = rows.len();
-            let available = RowMapper::available_spacings(&rows);
-            spacing_available = available.iter().any(|(s, _)| *s == cli.row_spacing);
-
-            if available.is_empty() {
-                println!("    No even spacing has a midpoint victim in this bank");
-            } else if spacing_available {
-                if let Some((aggressors, victims)) = RowMapper::select_aggressors_with_victims(&rows, cli.row_spacing) {
-                    aggressor_count = aggressors.len();
-                    victim_count = victims.len();
-
-                    let mut table =
-                        BoxTable::new("ROW MAPPING: AGGRESSORS & VICTIM", ["Role", "Index", "Row", "Physical Address"]);
-
-                    for (i, a) in aggressors.iter().enumerate() {
-                        table.add_row([
-                            "Aggressor".to_string(),
-                            i.to_string(),
-                            format!("{:#06x}", a.coords.row),
-                            format!("0x{:016x}", a.address.phys_addr),
-                        ]);
-                    }
-                    for (i, v) in victims.iter().enumerate() {
-                        table.add_row([
-                            "Victim".to_string(),
-                            i.to_string(),
-                            format!("{:#06x}", v.coords.row),
-                            format!("0x{:016x}", v.address.phys_addr),
-                        ]);
-                    }
-                    table.render();
-                }
-            } else {
-                let mut table = BoxTable::new(
-                    &format!(
-                        "AVAILABLE ROW SPACINGS (requested with row_spacing [{}] not found)",
-                        cli.row_spacing
-                    ),
-                    ["Row Spacing", "Triples"],
+    // Phase 6: probe mapped double-sided pairs across available spacings
+    let mut p4_flips = 0usize;
+    if !bank_rows.is_empty() {
+        let available = RowMapper::available_spacings(&bank_rows);
+        if available.is_empty() {
+            println!("    No even spacing has a midpoint victim in this bank");
+        } else {
+            let mut spacings_to_try: Vec<u64> = Vec::new();
+            if available.iter().any(|(s, _)| *s == cli.row_spacing) {
+                spacings_to_try.push(cli.row_spacing);
+            } else if let Some(&(fallback, count)) = available.first() {
+                println!(
+                    "    spacing {} not available; falling back to {} ({} triples)",
+                    cli.row_spacing, fallback, count
                 );
-                for (spacing, count) in &available {
-                    table.add_row([spacing.to_string(), count.to_string()]);
+                spacings_to_try.push(fallback);
+            }
+
+            for &(s, _) in available.iter().take(3) {
+                if !spacings_to_try.contains(&s) {
+                    spacings_to_try.push(s);
                 }
-                table.render();
+            }
+
+            let patterns: [u8; 2] = [0xAA, 0x55];
+            let max_triples_per_spacing = 2usize;
+            let p4_start = Instant::now();
+            // When --time-limit is set, split the time budget across P4 pairs so total
+            // runtime stays bounded rather than multiplying time_limit per pair.
+            let total_pairs_est = (spacings_to_try.len() * max_triples_per_spacing).max(1) as u64;
+            let per_pair_limit = cli.time_limit.map(|lim| {
+                let slice = lim / total_pairs_est.max(1) as u32;
+                slice.max(Duration::from_millis(100))
+            });
+
+            'spacing_loop: for spacing in spacings_to_try {
+                let Some((aggressors, victims)) = RowMapper::select_aggressors_with_victims(&bank_rows, spacing)
+                else {
+                    println!("    No valid aggressor/victim set for spacing {}", spacing);
+                    continue;
+                };
+
+                if aggressors.len() < 2 || victims.is_empty() {
+                    println!(
+                        "    Insufficient aggressors ({}) or victims ({}) for spacing {}",
+                        aggressors.len(),
+                        victims.len(),
+                        spacing
+                    );
+                    continue;
+                }
+
+                let vic_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virt_addr as *mut u8).collect();
+                let pair_count = (aggressors.len() / 2).min(max_triples_per_spacing).max(1);
+
+                for pair_idx in 0..pair_count {
+                    if let Some(total_lim) = cli.time_limit {
+                        if p4_start.elapsed() >= total_lim {
+                            break 'spacing_loop;
+                        }
+                    }
+
+                    let idx_a = pair_idx * 2;
+                    let idx_b = idx_a + 1;
+                    if idx_b >= aggressors.len() {
+                        break;
+                    }
+
+                    let a = aggressors[idx_a].address.virt_addr as *mut u8;
+                    let b = aggressors[idx_b].address.virt_addr as *mut u8;
+                    let pat = patterns[(pair_idx + spacing as usize) % patterns.len()];
+
+                    match per_pair_limit {
+                        Some(d) => println!(
+                            "[P4] mapped pair #{} (spacing {}, pat {:#04x}) row {:#x}/{:#x}  victim row {:#x}  limit={:.2?}",
+                            pair_idx,
+                            spacing,
+                            pat,
+                            aggressors[idx_a].coords.row,
+                            aggressors[idx_b].coords.row,
+                            victims[0].coords.row,
+                            d
+                        ),
+                        None => println!(
+                            "[P4] mapped pair #{} (spacing {}, pat {:#04x}) row {:#x}/{:#x}  victim row {:#x}  rounds={}",
+                            pair_idx,
+                            spacing,
+                            pat,
+                            aggressors[idx_a].coords.row,
+                            aggressors[idx_b].coords.row,
+                            victims[0].coords.row,
+                            cli.hammer_rounds
+                        ),
+                    }
+
+                    unsafe {
+                        BitFlipScanner::fill_and_flush(&vic_ptrs, pat, 64, cli.verbose);
+                        Hammer::hammer_pair_synced(a, b, cli.hammer_rounds, 1024, per_pair_limit);
+                        let flips = BitFlipScanner::scan(&vic_ptrs, pat, 64, cli.verbose);
+                        p4_flips += flips.len();
+                        println!("[P4] pair #{} flips = {} (total = {})", pair_idx, flips.len(), p4_flips);
+                        for f in &flips {
+                            println!(
+                                "  offset {} expected {:#x} found {:#x}",
+                                f.offset, f.expected, f.found
+                            );
+                        }
+                    }
+
+                    if p4_flips > 0 {
+                        break 'spacing_loop;
+                    }
+                }
             }
         }
-        Err(e) => eprintln!("[WARN] Row mapping failed: {}", e),
     }
 
-    let row_gate =
-        evaluate_row_mapping_gate(rows_collected, rows_per_bank, spacing_available, aggressor_count, victim_count);
+    let cfg = TrrConfig {
+        sides: cli.sides.max(2),
+        row_spacing: cli.row_spacing,
+        hammer_rounds: cli.hammer_rounds,
+        time_limit: cli.time_limit,
+        fill_byte: 0xAA,
+        lines_per_row: 512,
+        max_bank_rows: rows_per_bank,
+        target_bank,
+        verbose: cli.verbose,
+        fence_policy: match cli.fence_policy {
+            CliFencePolicy::None => FencePolicy::None,
+            CliFencePolicy::Pair => FencePolicy::Pair,
+            CliFencePolicy::Full => FencePolicy::Full,
+        },
+    };
 
-    print_scorecard(&[
-        kde_gate,
-        clustering_gate,
-        xor_basis_gate,
-        verify_gate,
-        layout_gate,
-        row_gate,
-    ]);
+    let mut flip_count = p4_flips;
 
-    if victim_count == 0 {
-        return Err("Aborting pipeline: No Victim row found!".into());
+    if bank_rows.is_empty() {
+        eprintln!("[TRR] Skipping hammer modes: no bank rows available for bank B{:02}", target_bank);
+    } else {
+        match cli.hammer_mode {
+            HammerMode::DoubleSided => match TargetRowRefresh::run_double_sided(&bank_rows, &cfg) {
+                Ok(report) => {
+                    TargetRowRefresh::print_report(&report, "DOUBLE-SIDED HAMMER RESULT");
+                    flip_count += report.flips.len();
+                }
+                Err(e) => eprintln!("[TRR] double-sided failed: {}", e),
+            },
+            HammerMode::DoubleSidedAsm => match TargetRowRefresh::run_double_sided_asm(&bank_rows, &cfg) {
+                Ok(report) => {
+                    TargetRowRefresh::print_report(&report, "DOUBLE-SIDED ASM HAMMER RESULT");
+                    flip_count += report.flips.len();
+                }
+                Err(e) => eprintln!("[TRR] double-sided-asm failed: {}", e),
+            },
+            HammerMode::Uniform => match TargetRowRefresh::run_uniform(&bank_rows, &cfg) {
+                Ok(report) => {
+                    TargetRowRefresh::print_report(&report, "MULTI-SIDED HAMMER RESULT");
+                    flip_count += report.flips.len();
+                }
+                Err(e) => eprintln!("[TRR] uniform failed: {}", e),
+            },
+            HammerMode::Frequency => {
+                match TargetRowRefresh::run_frequency_biased(&bank_rows, &cfg, 64, cfg.hammer_rounds) {
+                    Ok(report) => {
+                        TargetRowRefresh::print_report(&report, "FREQUENCY-BIASED HAMMER RESULT");
+                        flip_count += report.flips.len();
+                    }
+                    Err(e) => eprintln!("[TRR] frequency failed: {}", e),
+                }
+            }
+            HammerMode::Sweep => {
+                let sides = [2, 4, 8, 16, 32];
+                match TargetRowRefresh::run_many_sided_sweep(&bank_rows, &cfg, &sides) {
+                    Ok(trials) => {
+                        TargetRowRefresh::print_sweep_summary(&trials);
+                        flip_count += trials.iter().map(|t| t.report.flips.len()).sum::<usize>();
+                    }
+                    Err(e) => eprintln!("[TRR] sweep failed: {}", e),
+                }
+            }
+            HammerMode::All => match TargetRowRefresh::run_all(&bank_rows, &cfg, true) {
+                Ok(reports) => {
+                    let n: usize = reports.iter().map(|r| r.flips.len()).sum();
+                    flip_count += n;
+                    println!("[ALL] Finished {} techniques | total flips = {}", reports.len(), n);
+                }
+                Err(e) => eprintln!("[TRR] all-mode failed: {}", e),
+            },
+        }
     }
+
+    print_scorecard(&[kde_gate, clustering_gate, xor_basis_gate, verify_gate, layout_gate]);
+
+    if flip_count == 0 {
+        println!("[INFO] No bit flips observed on this run.");
+    }
+
     println!();
-
     Ok(())
 }

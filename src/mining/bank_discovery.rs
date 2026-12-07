@@ -23,6 +23,7 @@ pub struct BankDiscoveryConfig {
     pub drama_rounds: u64,
     pub targets_per_bank: usize,
     pub max_address_bit: usize,
+    pub use_bs_masks: bool,
     pub kde_config: KdeConfig,
 }
 
@@ -33,6 +34,7 @@ impl Default for BankDiscoveryConfig {
             drama_rounds: 100,
             targets_per_bank: 32,
             max_address_bit: 29,
+            use_bs_masks: false,
             kde_config: KdeConfig::default(),
         }
     }
@@ -89,7 +91,7 @@ impl BankDiscoveryEngine {
         }
 
         bank_pools.retain(|p| p.members.len() == config.targets_per_bank);
-        let address_functions = BankAddressFunctions::decode_from_pools(&bank_pools, config.max_address_bit);
+        let address_functions = BankAddressFunctions::decode_from_pools(&bank_pools, config.max_address_bit, config.use_bs_masks)?;
 
         Self::print_summary(&bank_pools, config.targets_per_bank, &address_functions.xor_masks);
 
@@ -354,3 +356,4 @@ impl BankDiscoveryEngine {
         ui.footer();
     }
 }
+

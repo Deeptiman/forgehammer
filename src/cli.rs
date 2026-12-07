@@ -1,6 +1,75 @@
 use crate::core::memory::AllocationMode;
 use crate::ui::box_table::BoxTable;
 use std::env;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HammerMode {
+    DoubleSided,
+    DoubleSidedAsm,
+    Uniform,
+    Frequency,
+    Sweep,
+    All,
+}
+
+impl HammerMode {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "double" | "ds" | "double-sided" => Ok(Self::DoubleSided),
+            "double-asm" | "ds-asm" | "asm" => Ok(Self::DoubleSidedAsm),
+            "uniform" | "multi" | "n-sided" => Ok(Self::Uniform),
+            "frequency" | "freq" | "biased" => Ok(Self::Frequency),
+            "sweep" => Ok(Self::Sweep),
+            "all" | "big" | "everything" => Ok(Self::All),
+            other => Err(format!(
+                "Unknown --hammer-mode '{}'. Valid: double, double-asm, uniform, frequency, sweep, all",
+                other
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DoubleSided => "double-sided",
+            Self::DoubleSidedAsm => "double-sided-asm",
+            Self::Uniform => "uniform",
+            Self::Frequency => "frequency",
+            Self::Sweep => "sweep",
+            Self::All => "all",
+        }
+    }
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FencePolicy {
+    None,
+    Pair,
+    Full,
+}
+
+impl FencePolicy {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "none" | "spnone" | "no" => Ok(Self::None),
+            "pair" | "sppair" => Ok(Self::Pair),
+            "full" | "spfull" => Ok(Self::Full),
+            other => Err(format!(
+                "Unknown --fence-policy '{}'. Valid: none, pair, full",
+                other
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Pair => "pair",
+            Self::Full => "full",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CliConfig {
@@ -14,13 +83,19 @@ pub struct CliConfig {
     pub targets_per_bank: usize,
     pub max_address_bit: usize,
     pub row_spacing: u64,
+    pub hammer_rounds: u64,
+    pub time_limit: Option<Duration>,
+    pub sides: usize,
+    pub use_bs_masks: bool,
+    pub do_hammer: bool,
+    pub hammer_mode: HammerMode,
+    pub fence_policy: FencePolicy,
 }
 
 impl CliConfig {
     pub fn parse() -> Result<Option<Self>, String> {
         let args: Vec<String> = env::args().collect();
 
-        // If invoked with no arguments, print usage and exit cleanly.
         if args.len() == 1 {
             Self::print_usage();
             return Ok(None);
@@ -34,6 +109,13 @@ impl CliConfig {
         let mut targets_per_bank: usize = 32;
         let mut max_address_bit: usize = 29;
         let mut row_spacing: u64 = 2;
+        let mut hammer_rounds: u64 = 1_000_000;
+        let mut time_limit: Option<Duration> = None;
+        let mut sides: usize = 8;
+        let mut use_bs_masks = false;
+        let mut do_hammer = false;
+        let mut hammer_mode = HammerMode::Uniform;
+        let mut fence_policy = FencePolicy::Pair;
 
         let mut i = 1;
         while i < args.len() {
@@ -44,6 +126,9 @@ impl CliConfig {
                 }
                 "--verbosity" | "-v" => {
                     verbose = true;
+                }
+                "--hammer" => {
+                    do_hammer = true;
                 }
                 "--mode" if i + 1 < args.len() => {
                     mode_str = args[i + 1].to_ascii_lowercase();
@@ -67,6 +152,9 @@ impl CliConfig {
                         .map_err(|_| format!("Invalid --rounds value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
+                "--bs-masks" => {
+                    use_bs_masks = true;
+                }
                 "--targets-per-bank" if i + 1 < args.len() => {
                     targets_per_bank = args[i + 1]
                         .parse()
@@ -87,6 +175,33 @@ impl CliConfig {
                         return Err("--row-spacing must be a positive even number (2, 4, ...)".into());
                     }
                     row_spacing = v;
+                    i += 1;
+                }
+                "--hammer-rounds" if i + 1 < args.len() => {
+                    hammer_rounds = args[i + 1]
+                        .parse()
+                        .map_err(|_| format!("Invalid --hammer-rounds value: '{}'", args[i + 1]))?;
+                    i += 1;
+                }
+                "--time-limit" if i + 1 < args.len() => {
+                    time_limit = Some(Self::parse_duration(&args[i + 1])?);
+                    i += 1;
+                }
+                "--sides" if i + 1 < args.len() => {
+                    sides = args[i + 1]
+                        .parse()
+                        .map_err(|_| format!("Invalid --sides value: '{}'", args[i + 1]))?;
+                    if sides < 2 {
+                        return Err("--sides must be >= 2".into());
+                    }
+                    i += 1;
+                }
+                "--hammer-mode" if i + 1 < args.len() => {
+                    hammer_mode = HammerMode::parse(&args[i + 1])?;
+                    i += 1;
+                }
+                "--fence-policy" if i + 1 < args.len() => {
+                    fence_policy = FencePolicy::parse(&args[i + 1])?;
                     i += 1;
                 }
                 unknown => {
@@ -135,7 +250,41 @@ impl CliConfig {
             targets_per_bank,
             max_address_bit,
             row_spacing,
+            hammer_rounds,
+            time_limit,
+            sides,
+            use_bs_masks,
+            do_hammer,
+            hammer_mode,
+            fence_policy,
         }))
+    }
+
+    /// Parse a duration string: "15m", "30m", "1h", "6h", "12h", or plain seconds.
+    /// Parse a duration string: "5s", "45s", "15m", "30m", "1h", "6h", "12h", or plain seconds.
+    fn parse_duration(s: &str) -> Result<Duration, String> {
+        let s = s.trim().to_ascii_lowercase();
+        if let Some(num_str) = s.strip_suffix('s') {
+            let n: u64 = num_str
+                .parse()
+                .map_err(|_| format!("Invalid seconds in --time-limit '{}'", s))?;
+            Ok(Duration::from_secs(n))
+        } else if let Some(num_str) = s.strip_suffix('m') {
+            let n: u64 = num_str
+                .parse()
+                .map_err(|_| format!("Invalid minutes in --time-limit '{}'", s))?;
+            Ok(Duration::from_secs(n * 60))
+        } else if let Some(num_str) = s.strip_suffix('h') {
+            let n: u64 = num_str
+                .parse()
+                .map_err(|_| format!("Invalid hours in --time-limit '{}'", s))?;
+            Ok(Duration::from_secs(n * 3600))
+        } else {
+            let n: u64 = s
+                .parse()
+                .map_err(|_| format!("Invalid --time-limit '{}'. Use 5s, 15m, 1h, 6h, or seconds", s))?;
+            Ok(Duration::from_secs(n))
+        }
     }
 
     pub fn print_summary(&self) {
@@ -205,6 +354,32 @@ impl CliConfig {
             &format!("{}", self.row_spacing),
             "[OK] >= 2 rows",
         ]);
+        table.add_row([
+            "Hammer Rounds",
+            "--hammer-rounds",
+            &format!("{}", self.hammer_rounds),
+            "[OK] >= 1_000_000 rounds",
+        ]);
+
+        let time_str = match self.time_limit {
+            Some(d) => format!("{}s", d.as_secs()),
+            None => "none".to_string(),
+        };
+        table.add_row([
+            "Hammer Time Limit",
+            "--time-limit",
+            &time_str,
+            if self.time_limit.is_some() {
+                "[OK] Active"
+            } else {
+                "[OK] Unlimited"
+            },
+        ]);
+
+        table.add_row(["DIMM Sides", "--sides", &format!("{}", self.sides), "[OK] >= 2 sides"]);
+
+        table.add_row(["Hammer Mode", "--hammer-mode", self.hammer_mode.as_str(), "[OK]"]);
+        table.add_row(["Fence Policy", "--fence-policy", self.fence_policy.as_str(), "[OK]"]);
 
         table.render();
     }
@@ -219,8 +394,17 @@ impl CliConfig {
                --rounds <N>                 Alternating access rounds per pair [>= 10] (default: 100)\n  \
                --targets-per-bank <N>       Addresses collected per bank pool [>= 4] (default: 32)\n  \
                --max-bit <N>                Exclusive upper bit index for isolation [6..63] (default: 29)\n  \
-               --row-spacing <N>            Distance between two aggressor rows: must be even so a victim row exists between them\n  \
-               --verbosity, -v              Enable detailed pagemap & probe builder trace tables"
+               --row-spacing <N>            Distance between two aggressor rows (must be even)\n  \
+               --hammer-rounds <N>          Activation rounds for the hammer kernel (default: 1000000)\n  \
+               --time-limit <DUR>           Wall-clock hammer limit (e.g. 15m, 30m, 1h, 6h, or seconds)\n  \
+               --sides <N>                  Number of aggressor sides (default: 8)\n  \
+               --hammer-mode <MODE>         double | double-asm | uniform | frequency | sweep | all\n  \
+               --fence-policy <POLICY>      none | pair | full  (default: pair)\n  \
+               --bs-masks                   Use Blacksmith hardcoded bank masks\n  \
+               --hammer                     Enable hammering phase\n  \
+               --verbosity, -v              Enable detailed pagemap & probe builder trace tables\n  \
+               --help, -h                   Show this help"
         );
     }
 }
+
