@@ -147,9 +147,9 @@ fn run() -> Result<(), String> {
     };
 
     let pool_cfg = BankPoolConfig {
-        max_column_bit: (cli.max_address_bit).saturating_sub(1),
+        max_column_bit: 29,
         stride_bytes: 4096,
-        addresses_per_bank: cli.targets_per_bank,
+        addresses_per_bank: 32,
         preset_masks,
         verbose: cli.verbose,
     };

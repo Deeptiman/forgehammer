@@ -2,20 +2,28 @@ use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapConfig;
 use crate::mining::address_pair_sampling::{Address, AddressPfnCache, AddressSample};
 use crate::ui::box_table::BoxTable;
-use rand::seq::SliceRandom;
+use std::arch::x86_64::{_mm_clflush, _mm_lfence, _rdtsc};
+use std::ptr::{read_volatile, write_volatile};
 
 const MIN_DRAM_BIT: usize = 6;
 const CACHE_LINE_OFFSET_MASK: u64 = 0x3F;
-const MIN_EVEN_PARITY_RATIO: f64 = 0.85;
-const MIN_ISOLATED_HIT_RATIO: f64 = 0.15;
+const MIN_EVEN_PARITY_RATIO: f64 = 0.80;
 const MAX_SUPPORTED_BANK_BITS: usize = 12;
-const RANSAC_SUBSET_TRIALS: usize = 64;
-const RANSAC_SUBSET_SIZE: usize = 20;
+const MAX_POOLS: usize = 16;
+const TARGET_POOL_ADDRS: usize = 32;
+const PROBE_ROUNDS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BasisRow {
     pivot_bit: usize,
     row_bits: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct BankPool {
+    pub bank_id: usize,
+    pub anchor: Address,
+    pub members: Vec<Address>,
 }
 
 #[derive(Clone, Debug)]
@@ -34,47 +42,32 @@ impl BankAddressFunctions {
         })
     }
 
-    pub fn from_elected_samples(
-        elected_samples: &[AddressSample],
+    pub fn from_same_bank_deltas(
+        deltas: &[u64],
         max_column_bit: usize,
         verbose: bool,
     ) -> Result<Self, String> {
-        let deltas = collect_sample_deltas(elected_samples);
-        let rref_basis = reduce_to_rref(&deltas, MIN_DRAM_BIT, max_column_bit);
+        let rref_basis = reduce_to_rref(deltas.to_vec(), MIN_DRAM_BIT, max_column_bit);
         if verbose {
             print_rref_matrix(&rref_basis, MIN_DRAM_BIT, max_column_bit);
         }
 
-        let mut candidates = extract_column_masks(&rref_basis, MIN_DRAM_BIT, max_column_bit);
+        let candidates = extract_column_masks(&rref_basis, MIN_DRAM_BIT, max_column_bit);
+        let xor_masks = select_valid_independent_masks(&candidates, deltas, MAX_SUPPORTED_BANK_BITS);
 
-        // If full-set RREF hits near-full rank due to timing outliers, sample smaller
-        // subsets so clean low-rank subspaces can expose multi-bit nullspace masks.
-        if candidates.len() < 3 && deltas.len() > RANSAC_SUBSET_SIZE {
-            let subset_candidates =
-                recover_subset_nullspace_masks(&deltas, MIN_DRAM_BIT, max_column_bit);
-            candidates.extend(subset_candidates);
-        }
-
-        if !deltas.is_empty() {
-            let delta_count = deltas.len() as f64;
-            for row in &rref_basis {
-                let bit = 1u64 << row.pivot_bit;
-                if candidates.iter().any(|&m| (m & bit) != 0) {
-                    continue;
-                }
-                let hits = deltas.iter().filter(|&&d| (d & bit) != 0).count() as f64;
-                let ratio = hits / delta_count;
-                if ratio >= MIN_ISOLATED_HIT_RATIO {
-                    candidates.push(bit);
-                }
-            }
-        }
-
-        let xor_masks = select_valid_independent_masks(&candidates, &deltas, MAX_SUPPORTED_BANK_BITS);
+        eprintln!(
+            "[RREF-MASKS] candidates={} -> selected_xor_masks={}: {:?}",
+            candidates.len(),
+            xor_masks.len(),
+            xor_masks
+                .iter()
+                .map(|m| format!("{:#010x}", m))
+                .collect::<Vec<_>>()
+        );
 
         if xor_masks.len() < 3 {
             return Err(format!(
-                "Recovered only {} bank XOR masks dynamically (expected >= 3); increase --samples or pass explicit masks from caller",
+                "Recovered only {} bank XOR masks dynamically (expected >= 3); increase --samples or pass preset masks from main.rs",
                 xor_masks.len()
             ));
         }
@@ -84,12 +77,12 @@ impl BankAddressFunctions {
 
     #[inline]
     pub fn bank_signature(&self, phys_addr: u64) -> usize {
-        let mut signature = 0usize;
-        for (column_bit, &mask) in self.xor_masks.iter().enumerate() {
+        let mut sig = 0usize;
+        for (bit, &mask) in self.xor_masks.iter().enumerate() {
             let parity = ((phys_addr & mask).count_ones() & 1) as usize;
-            signature |= parity << column_bit;
+            sig |= parity << bit;
         }
-        signature
+        sig
     }
 }
 
@@ -121,8 +114,7 @@ pub struct BankPoolConfig {
     pub max_column_bit: usize,
     pub stride_bytes: usize,
     pub addresses_per_bank: usize,
-    /// Optional caller-supplied masks resolved in `main.rs` (e.g. AMD DDR4 example preset).
-    /// When `None`, `BankPoolBuilder` builds masks dynamically via GF(2) RREF.
+    /// Optional caller-supplied masks resolved in `main.rs`.
     pub preset_masks: Option<Vec<u64>>,
     pub verbose: bool,
 }
@@ -130,8 +122,8 @@ pub struct BankPoolConfig {
 impl Default for BankPoolConfig {
     fn default() -> Self {
         Self {
-            max_column_bit: 28,
-            stride_bytes: 64,
+            max_column_bit: 29,
+            stride_bytes: 4096,
             addresses_per_bank: 32,
             preset_masks: None,
             verbose: false,
@@ -142,6 +134,7 @@ impl Default for BankPoolConfig {
 #[derive(Debug, Clone)]
 pub struct BankPoolReport {
     pub functions: BankAddressFunctions,
+    pub pools: Vec<BankPool>,
     pub buckets: Vec<BankSignatureBucket>,
     pub bank_pool: Vec<Address>,
     pub non_empty_buckets: usize,
@@ -158,32 +151,58 @@ impl BankPoolBuilder {
         config: BankPoolConfig,
         cached_pfn: Option<&AddressPfnCache>,
     ) -> Result<BankPoolReport, String> {
-        let functions = match config.preset_masks {
-            Some(masks) => BankAddressFunctions::from_masks(masks)?,
-            None => BankAddressFunctions::from_elected_samples(
-                elected_samples,
-                config.max_column_bit,
-                config.verbose,
-            )?,
+        let base_vaddr = buffer.virtual_addr();
+        let base_ptr = base_vaddr as *const u8;
+        let size_bytes = buffer.size();
+        let stride = config.stride_bytes.max(64);
+        let max_per_bucket = config.addresses_per_bank.max(1);
+
+        let mut owned_cache = None;
+        let lookup = resolve_pfn_cache(buffer, cached_pfn, &mut owned_cache)?;
+
+        let (functions, pools) = match config.preset_masks {
+            Some(masks) => (BankAddressFunctions::from_masks(masks)?, Vec::new()),
+            None => {
+                let pools = unsafe {
+                    build_bank_pools(
+                        base_vaddr,
+                        base_ptr,
+                        size_bytes,
+                        elected_samples,
+                        lookup,
+                        stride,
+                        config.verbose,
+                    )?
+                };
+                let deltas = collect_same_bank_deltas(&pools);
+                let funcs = BankAddressFunctions::from_same_bank_deltas(
+                    &deltas,
+                    config.max_column_bit,
+                    config.verbose,
+                )?;
+                (funcs, pools)
+            }
         };
 
-        let buckets = Self::partition_slab(
-            buffer,
+        let buckets = partition_slab_with_lookup(
+            base_ptr,
+            size_bytes,
             &functions,
-            config.stride_bytes.max(4096),
-            config.addresses_per_bank.max(128),
-            cached_pfn,
-        )?;
+            stride,
+            max_per_bucket,
+            lookup,
+        );
 
         let non_empty_buckets = buckets.iter().filter(|b| !b.addresses.is_empty()).count();
         let bank_pool: Vec<Address> = buckets
             .iter()
-            .flat_map(|b| b.addresses.iter().copied()).collect();
+            .flat_map(|b| b.addresses.iter().copied())
+            .collect();
 
         let (verdict, verdict_reason) = if bank_pool.is_empty() || non_empty_buckets == 0 {
             (Phase3Verdict::Failed, "no addresses populated in bank pool")
         } else if non_empty_buckets < (buckets.len() / 2).max(1)
-            || bank_pool.len() < config.addresses_per_bank.max(4)
+            || bank_pool.len() < max_per_bucket.min(4)
         {
             (Phase3Verdict::Warn, "sparse bank signature coverage")
         } else {
@@ -191,11 +210,12 @@ impl BankPoolBuilder {
         };
 
         if config.verbose {
-            Self::print_buckets(&buckets, &functions, config.addresses_per_bank);
+            Self::print_buckets(&buckets, &functions, max_per_bucket);
         }
 
         Ok(BankPoolReport {
             functions,
+            pools,
             buckets,
             bank_pool,
             non_empty_buckets,
@@ -208,48 +228,20 @@ impl BankPoolBuilder {
         buffer: &HugePageBuffer,
         functions: &BankAddressFunctions,
         stride_bytes: usize,
-        addresses_per_bank: usize,
+        max_per_bucket: usize,
         cached_pfn: Option<&AddressPfnCache>,
     ) -> Result<Vec<BankSignatureBucket>, String> {
-        let num_banks = 1usize << functions.xor_masks.len();
-        let mut bank_signature_bucket: Vec<BankSignatureBucket> = (0..num_banks)
-            .map(|signature| BankSignatureBucket {
-                signature,
-                addresses: Vec::with_capacity(addresses_per_bank),
-            }).collect();
+        let mut owned_cache = None;
+        let lookup = resolve_pfn_cache(buffer, cached_pfn, &mut owned_cache)?;
 
-        let base_vaddr = buffer.virtual_addr();
-        let base_ptr = base_vaddr as *const u8;
-        let size_bytes = buffer.size();
-
-        let owned_cache;
-        let pfn_lookup = match cached_pfn {
-            Some(cache) => cache,
-            None => {
-                let pm_cfg = PageMapConfig::default();
-                owned_cache = AddressPfnCache::load(base_vaddr, size_bytes, &pm_cfg)?;
-                &owned_cache
-            }
-        };
-
-        let mut offset = 0usize;
-        while offset < size_bytes {
-            if bank_signature_bucket.iter().all(|b| b.addresses.len() >= addresses_per_bank) {
-                break;
-            }
-            if let Some(phys_addr) = pfn_lookup.resolve_phys(offset) {
-                let signature = functions.bank_signature(phys_addr);
-                if signature < bank_signature_bucket.len() && bank_signature_bucket[signature].addresses.len() < addresses_per_bank {
-                    bank_signature_bucket[signature].addresses.push(Address {
-                        virtual_addr: unsafe { base_ptr.add(offset) },
-                        physical_addr: phys_addr,
-                        page_offset: offset,
-                    });
-                }
-            }
-            offset = offset.saturating_add(stride_bytes);
-        }
-        Ok(bank_signature_bucket)
+        Ok(partition_slab_with_lookup(
+            buffer.virtual_addr() as *const u8,
+            buffer.size(),
+            functions,
+            stride_bytes.max(64),
+            max_per_bucket.max(1),
+            lookup,
+        ))
     }
 
     pub fn print_buckets(
@@ -273,9 +265,7 @@ impl BankPoolBuilder {
         );
 
         for (idx, bucket) in buckets.iter().enumerate() {
-            let count = bucket.addresses.len();
             let sig_bin = format!("0b{:0width$b}", bucket.signature, width = sig_bits);
-
             let (first_virt, first_phys, offset_span) =
                 match (bucket.addresses.first(), bucket.addresses.last()) {
                     (Some(first), Some(last)) => (
@@ -290,7 +280,7 @@ impl BankPoolBuilder {
                 format!("{}", idx + 1),
                 format!("B{:02} -> ({})", bucket.signature, bucket.signature),
                 sig_bin,
-                format!("{}", count),
+                format!("{}", bucket.addresses.len()),
                 format!("{}", max_per_bucket),
                 first_virt,
                 first_phys,
@@ -302,30 +292,326 @@ impl BankPoolBuilder {
     }
 }
 
-fn collect_sample_deltas(elected_samples: &[AddressSample]) -> Vec<u64> {
-    let raw_count = elected_samples.len();
-    let mut zero_or_cl_only = 0usize;
-    let mut union_bits = 0u64;
+fn resolve_pfn_cache<'a>(
+    buffer: &HugePageBuffer,
+    cached_pfn: Option<&'a AddressPfnCache>,
+    owned: &'a mut Option<AddressPfnCache>,
+) -> Result<&'a AddressPfnCache, String> {
+    if let Some(cache) = cached_pfn {
+        return Ok(cache);
+    }
+    let cache =
+        AddressPfnCache::load(buffer.virtual_addr(), buffer.size(), &PageMapConfig::default())?;
+    *owned = Some(cache);
+    Ok(owned.as_ref().unwrap())
+}
 
-    let deltas: Vec<u64> = elected_samples
-        .iter()
-        .filter_map(|s| {
-            let delta = (s.phys_a ^ s.phys_b) & !CACHE_LINE_OFFSET_MASK;
-            if delta == 0 {
-                zero_or_cl_only += 1;
-                None
-            } else {
-                union_bits |= delta;
-                Some(delta)
-            }
+fn partition_slab_with_lookup(
+    base_ptr: *const u8,
+    size_bytes: usize,
+    functions: &BankAddressFunctions,
+    stride_bytes: usize,
+    max_per_bucket: usize,
+    lookup: &AddressPfnCache,
+) -> Vec<BankSignatureBucket> {
+    let num_banks = 1usize << functions.xor_masks.len();
+    let mut buckets: Vec<BankSignatureBucket> = (0..num_banks)
+        .map(|sig| BankSignatureBucket {
+            signature: sig,
+            addresses: Vec::with_capacity(max_per_bucket),
         })
         .collect();
 
+    let mut offset = 0usize;
+    while offset < size_bytes {
+        if buckets.iter().all(|b| b.addresses.len() >= max_per_bucket) {
+            break;
+        }
+        if let Some(phys_addr) = lookup.resolve_phys(offset) {
+            let sig = functions.bank_signature(phys_addr);
+            if sig < buckets.len() && buckets[sig].addresses.len() < max_per_bucket {
+                buckets[sig].addresses.push(Address {
+                    virtual_addr: unsafe { base_ptr.add(offset) },
+                    physical_addr: phys_addr,
+                    page_offset: offset,
+                });
+            }
+        }
+        offset = offset.saturating_add(stride_bytes);
+    }
+    buckets
+}
+
+unsafe fn median_pair_latency(ptr_a: *const u8, ptr_b: *const u8, rounds: usize) -> u64 {
+    let n = rounds.max(5);
+    let mut samples = Vec::with_capacity(n);
+    for _ in 0..n {
+        unsafe {
+            _mm_clflush(ptr_a);
+            _mm_clflush(ptr_b);
+            _mm_lfence();
+
+            let t0 = _rdtsc();
+            let _va = read_volatile(ptr_a);
+            let _vb = read_volatile(ptr_b);
+            _mm_lfence();
+            let t1 = _rdtsc();
+            samples.push(t1.saturating_sub(t0));
+        }
+    }
+    samples.sort_unstable();
+    samples[n / 2]
+}
+
+fn find_offset_for_phys(
+    lookup: &AddressPfnCache,
+    size_bytes: usize,
+    target_phys: u64,
+) -> Option<usize> {
+    let target_masked = target_phys & !CACHE_LINE_OFFSET_MASK;
+    let mut offset = 0usize;
+    while offset < size_bytes {
+        if let Some(p) = lookup.resolve_phys(offset)
+            && (p & !CACHE_LINE_OFFSET_MASK) == target_masked
+        {
+            return Some(offset);
+        }
+        offset = offset.saturating_add(64);
+    }
+    None
+}
+
+fn make_slab_addr(
+    base_ptr: *const u8,
+    size_bytes: usize,
+    lookup: &AddressPfnCache,
+    phys: u64,
+    seen_phys: &mut Vec<u64>,
+) -> Option<Address> {
+    let aligned_phys = phys & !CACHE_LINE_OFFSET_MASK;
+    if seen_phys.contains(&aligned_phys) {
+        return None;
+    }
+    let offset = find_offset_for_phys(lookup, size_bytes, aligned_phys)?;
+    let virt = unsafe { base_ptr.add(offset) };
+    unsafe { write_volatile(virt as *mut u64, 0x5a5a_5a5a_a5a5_a5a5) };
+    seen_phys.push(aligned_phys);
+    Some(Address {
+        virtual_addr: virt,
+        physical_addr: aligned_phys,
+        page_offset: offset,
+    })
+}
+
+unsafe fn build_bank_pools(
+    base_vaddr: u64,
+    base_ptr: *const u8,
+    size_bytes: usize,
+    elected_samples: &[AddressSample],
+    lookup: &AddressPfnCache,
+    stride_bytes: usize,
+    verbose: bool,
+) -> Result<Vec<BankPool>, String> {
+    let conflict_threshold = elected_samples
+        .iter()
+        .map(|s| s.latency_cycles)
+        .filter(|&lat| lat > 0)
+        .min()
+        .ok_or_else(|| {
+            "Cannot determine conflict threshold: elected_samples contains no positive latency measurements"
+                .to_string()
+        })?;
+
+    let mut sorted: Vec<&AddressSample> = elected_samples.iter().collect();
+    sorted.sort_by(|a, b| b.latency_cycles.cmp(&a.latency_cycles));
+
+    let mut pools: Vec<BankPool> = Vec::new();
+    let mut seen_phys: Vec<u64> = Vec::new();
+
+    // Seed each pool B00..B15 from a conflict pair (A0, A1).
+    for sample in sorted {
+        if pools.len() >= MAX_POOLS {
+            break;
+        }
+        let Some(a0) = make_slab_addr(base_ptr, size_bytes, lookup, sample.phys_a, &mut seen_phys)
+        else {
+            continue;
+        };
+        let Some(a1) = make_slab_addr(base_ptr, size_bytes, lookup, sample.phys_b, &mut seen_phys)
+        else {
+            continue;
+        };
+        let bank_id = pools.len();
+        pools.push(BankPool {
+            bank_id,
+            anchor: a0,
+            members: vec![a1],
+        });
+    }
+
+    if pools.is_empty() {
+        return Err("No seeded bank anchor pairs could be resolved into the slab".to_string());
+    }
+
+    // Total addresses in pool includes anchor (A0) + members (starting with A1).
+    let max_members_after_anchor = TARGET_POOL_ADDRS.saturating_sub(1);
+    let mut offset = 0usize;
+    while offset < size_bytes {
+        if pools
+            .iter()
+            .all(|p| p.members.len() >= max_members_after_anchor)
+        {
+            break;
+        }
+        if let Some(phys_addr) = lookup.resolve_phys(offset)
+            && !seen_phys.contains(&(phys_addr & !CACHE_LINE_OFFSET_MASK))
+        {
+            let cand_ptr = unsafe { base_ptr.add(offset) };
+            unsafe { write_volatile(cand_ptr as *mut u64, 0x5a5a_5a5a_a5a5_a5a5) };
+
+            let mut best_pool: Option<(usize, u64)> = None;
+            for (idx, pool) in pools.iter().enumerate() {
+                if pool.members.len() >= max_members_after_anchor {
+                    continue;
+                }
+                let lat =
+                    unsafe { median_pair_latency(pool.anchor.virtual_addr, cand_ptr, PROBE_ROUNDS) };
+                if lat >= conflict_threshold && best_pool.is_none_or(|(_, best)| lat > best) {
+                    best_pool = Some((idx, lat));
+                }
+            }
+
+            if let Some((idx, _)) = best_pool {
+                seen_phys.push(phys_addr & !CACHE_LINE_OFFSET_MASK);
+                pools[idx].members.push(Address {
+                    virtual_addr: cand_ptr,
+                    physical_addr: phys_addr & !CACHE_LINE_OFFSET_MASK,
+                    page_offset: offset,
+                });
+            }
+        }
+        offset = offset.saturating_add(stride_bytes.max(4096));
+    }
+
+    if verbose {
+        print_seeded_anchor_pairs(base_vaddr, &pools);
+        print_derived_bank_pools(&pools, TARGET_POOL_ADDRS, size_bytes);
+    }
+
+    Ok(pools)
+}
+
+fn print_seeded_anchor_pairs(base_vaddr: u64, pools: &[BankPool]) {
+    let mut table = BoxTable::new(
+        "SEEDED BANK ANCHOR PAIRS",
+        [
+            "#",
+            "Pool",
+            "Anchor",
+            "Base Ptr",
+            "Offset",
+            "Virtual Address",
+            "Physical Address",
+        ],
+    );
+
+    let mut row_num = 1usize;
+    for pool in pools {
+        let bank_label = format!("B{:02}", pool.bank_id);
+        table.add_row([
+            format!("{}", row_num),
+            bank_label.clone(),
+            String::from("A0"),
+            format!("{:#014x}", base_vaddr),
+            format!("{:#010x}", pool.anchor.page_offset),
+            format!("{:#016x}", pool.anchor.virtual_addr as usize),
+            format!("{:#018x}", pool.anchor.physical_addr),
+        ]);
+        row_num += 1;
+
+        if let Some(a1) = pool.members.first() {
+            table.add_row([
+                format!("{}", row_num),
+                bank_label,
+                String::from("A1"),
+                format!("{:#014x}", base_vaddr),
+                format!("{:#010x}", a1.page_offset),
+                format!("{:#016x}", a1.virtual_addr as usize),
+                format!("{:#018x}", a1.physical_addr),
+            ]);
+            row_num += 1;
+        }
+    }
+
+    table.render();
+}
+
+fn print_derived_bank_pools(pools: &[BankPool], target_addrs: usize, slab_size_bytes: usize) {
+    let mut table = BoxTable::new(
+        "DERIVED BANK POOLS",
+        [
+            "#",
+            "Bank",
+            "Target Addrs",
+            "Collected Addrs",
+            "Added Addrs",
+            "Anchor Virtual Address",
+            "Anchor Physical Address",
+            "Bank Address Space",
+        ],
+    );
+
+    let slab_f = slab_size_bytes.max(1) as f64;
+    for (idx, pool) in pools.iter().enumerate() {
+        let collected = 1 + pool.members.len();
+        let added = collected.saturating_sub(2);
+
+        let mut min_off = pool.anchor.page_offset;
+        let mut max_off = pool.anchor.page_offset;
+        for m in &pool.members {
+            min_off = min_off.min(m.page_offset);
+            max_off = max_off.max(m.page_offset);
+        }
+        let span_bytes = max_off.saturating_sub(min_off) as f64;
+        let span_mb = span_bytes / (1024.0 * 1024.0);
+        let span_pct = (span_bytes / slab_f) * 100.0;
+
+        table.add_row([
+            format!("{}", idx + 1),
+            format!("B{:02}", pool.bank_id),
+            format!("{}", target_addrs),
+            format!("{}", collected),
+            format!("+{}", added),
+            format!("{:#018x}", pool.anchor.virtual_addr as usize),
+            format!("{:#019x}", pool.anchor.physical_addr),
+            format!("{:.1} MB ({:.1}%)", span_mb, span_pct),
+        ]);
+    }
+
+    table.render();
+}
+
+// anchor ^ rest_all_phys_addr (cache-line aligned)
+fn collect_same_bank_deltas(pools: &[BankPool]) -> Vec<u64> {
+    let mut deltas = Vec::new();
+    let mut union_bits = 0u64;
+
+    for pool in pools {
+        let anchor_phys = pool.anchor.physical_addr & !CACHE_LINE_OFFSET_MASK;
+        for member in &pool.members {
+            let member_phys = member.physical_addr & !CACHE_LINE_OFFSET_MASK;
+            let delta = anchor_phys ^ member_phys;
+            if delta != 0 {
+                union_bits |= delta;
+                deltas.push(delta);
+            }
+        }
+    }
+
     eprintln!(
-        "[RREF-IN] elected_samples={} -> non_zero_deltas={} (dropped_zero_or_cl={}), union_mask={:#018x}, first_3={:?}",
-        raw_count,
+        "[RREF-IN] pools={} -> deltas={}, union_mask={:#018x}, first_3={:?}",
+        pools.len(),
         deltas.len(),
-        zero_or_cl_only,
         union_bits,
         &deltas[..deltas.len().min(3)]
     );
@@ -333,7 +619,11 @@ fn collect_sample_deltas(elected_samples: &[AddressSample]) -> Vec<u64> {
     deltas
 }
 
-fn reduce_to_rref(rows: &[u64], min_column_bit: usize, max_column_bit: usize) -> Vec<BasisRow> {
+fn reduce_to_rref(
+    mut rows: Vec<u64>,
+    min_column_bit: usize,
+    max_column_bit: usize,
+) -> Vec<BasisRow> {
     let total_cols = max_column_bit.saturating_sub(min_column_bit) + 1;
     let col_window_mask = if total_cols >= 64 {
         u64::MAX
@@ -341,20 +631,20 @@ fn reduce_to_rref(rows: &[u64], min_column_bit: usize, max_column_bit: usize) ->
         ((1u64 << total_cols) - 1) << min_column_bit
     };
 
-    let mut row_vec: Vec<u64> = rows.to_vec();
+    let input_rows = rows.len();
     let mut basis: Vec<BasisRow> = Vec::new();
     let mut free_cols: Vec<usize> = Vec::new();
 
     for column_bit in min_column_bit..=max_column_bit {
         let column_bit_mask = 1u64 << column_bit;
 
-        let Some(pivot_row_idx) = row_vec.iter().position(|&r| (r & column_bit_mask) != 0) else {
+        let Some(pivot_row_idx) = rows.iter().position(|&r| (r & column_bit_mask) != 0) else {
             free_cols.push(column_bit);
             continue;
         };
 
-        let pivot_row = row_vec.swap_remove(pivot_row_idx);
-        for row in &mut row_vec {
+        let pivot_row = rows.swap_remove(pivot_row_idx);
+        for row in &mut rows {
             if (*row & column_bit_mask) != 0 {
                 *row ^= pivot_row;
             }
@@ -372,7 +662,7 @@ fn reduce_to_rref(rows: &[u64], min_column_bit: usize, max_column_bit: usize) ->
         });
     }
 
-    let leftover_outside_window: u64 = row_vec
+    let leftover_outside_window: u64 = rows
         .iter()
         .copied()
         .fold(0u64, |acc, r| acc | (r & !col_window_mask));
@@ -382,70 +672,46 @@ fn reduce_to_rref(rows: &[u64], min_column_bit: usize, max_column_bit: usize) ->
         min_column_bit,
         max_column_bit,
         total_cols,
-        rows.len(),
+        input_rows,
         basis.len(),
         free_cols.len(),
         free_cols,
-        row_vec.len(),
+        rows.len(),
         leftover_outside_window
     );
 
     basis
 }
 
-
 fn extract_column_masks(
     basis: &[BasisRow],
     min_column_bit: usize,
     max_column_bit: usize,
 ) -> Vec<u64> {
-    let mut column_masks = Vec::new();
+    let mut masks = Vec::new();
 
-    for column_bit in min_column_bit..=max_column_bit {
-        if basis.iter().any(|b| b.pivot_bit == column_bit) {
+    for col in min_column_bit..=max_column_bit {
+        if basis.iter().any(|b| b.pivot_bit == col) {
             continue;
         }
-
-        let mut xor_mask = 1u64 << column_bit;
+        let free_bit = 1u64 << col;
+        let mut xor_mask = free_bit;
         for row in basis {
-            if (row.row_bits & (1u64 << column_bit)) != 0 {
+            if (row.row_bits & free_bit) != 0 {
                 xor_mask |= 1u64 << row.pivot_bit;
             }
         }
-
         if xor_mask.count_ones() >= 2 {
-            column_masks.push(xor_mask);
+            masks.push(xor_mask);
         }
     }
 
-    column_masks
-}
-
-fn recover_subset_nullspace_masks(
-    deltas: &[u64],
-    min_column_bit: usize,
-    max_column_bit: usize,
-) -> Vec<u64> {
-    let mut rng = rand::rng();
-    let mut indices: Vec<usize> = (0..deltas.len()).collect();
-    let mut found = Vec::new();
-    let k = RANSAC_SUBSET_SIZE.min(deltas.len());
-
-    for _ in 0..RANSAC_SUBSET_TRIALS {
-        indices.shuffle(&mut rng);
-        let subset: Vec<u64> = indices[..k].iter().map(|&idx| deltas[idx]).collect();
-        let sub_basis = reduce_to_rref(&subset, min_column_bit, max_column_bit);
-        found.extend(extract_column_masks(&sub_basis, min_column_bit, max_column_bit));
-    }
-
-    found.sort_unstable();
-    found.dedup();
-    found
+    masks
 }
 
 fn even_parity_ratio(deltas: &[u64], mask: u64) -> f64 {
     if deltas.is_empty() {
-        return 1.0;
+        return 0.0;
     }
     let even_count = deltas
         .iter()
@@ -494,20 +760,20 @@ fn select_valid_independent_masks(
 
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-    let ranked_masks: Vec<u64> = scored.into_iter().map(|(_, m)| m).collect();
-    normalize_independent_masks(&ranked_masks, max_bits)
+    let ranked: Vec<u64> = scored.into_iter().map(|(_, m)| m).collect();
+    normalize_independent_masks(&ranked, max_bits)
 }
 
 fn format_binary_nibbles(val: u64, max_col_bit: usize) -> String {
-    let total_column_bits = ((max_col_bit + 4) & !3).max(32);
-    let mut out = String::with_capacity(2 + total_column_bits + (total_column_bits / 4));
+    let total_bits = ((max_col_bit + 4) & !3).max(32);
+    let mut out = String::with_capacity(2 + total_bits + (total_bits / 4));
     out.push_str("0b");
 
-    for column_bit in (0..total_column_bits).rev() {
-        if column_bit != total_column_bits - 1 && (column_bit + 1) % 4 == 0 {
+    for bit in (0..total_bits).rev() {
+        if bit != total_bits - 1 && (bit + 1) % 4 == 0 {
             out.push('_');
         }
-        out.push(if (val & (1u64 << column_bit)) != 0 { '1' } else { '0' });
+        out.push(if (val & (1u64 << bit)) != 0 { '1' } else { '0' });
     }
     out
 }
@@ -527,8 +793,8 @@ fn print_rref_matrix(basis: &[BasisRow], min_col_bit: usize, max_col_bit: usize)
     for (idx, row) in basis.iter().enumerate() {
         let bit_cells: String = (min_col_bit..=max_col_bit)
             .rev()
-            .map(|column_bit| {
-                if (row.row_bits & (1u64 << column_bit)) != 0 {
+            .map(|col| {
+                if (row.row_bits & (1u64 << col)) != 0 {
                     " 1"
                 } else {
                     " ·"
@@ -537,9 +803,10 @@ fn print_rref_matrix(basis: &[BasisRow], min_col_bit: usize, max_col_bit: usize)
             .collect::<Vec<_>>()
             .join(" ");
 
-        let set_bits: Vec<String> = (min_col_bit..=max_col_bit)
+        let set_bits: Vec<String> = (0..64usize)
             .filter(|&b| (row.row_bits & (1u64 << b)) != 0)
-            .map(|b| format!("{}", b)).collect();
+            .map(|b| format!("{}", b))
+            .collect();
 
         table.add_row([
             format!("{}", idx + 1),
