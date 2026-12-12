@@ -4,6 +4,35 @@ use std::env;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryType {
+    Ddr3,
+    Ddr4,
+    Ddr5,
+}
+
+impl MemoryType {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "ddr3" => Ok(Self::Ddr3),
+            "ddr4" => Ok(Self::Ddr4),
+            "ddr5" => Ok(Self::Ddr5),
+            other => Err(format!(
+                "Unknown --memory-type '{}'. Valid: ddr3, ddr4, ddr5",
+                other
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ddr3 => "ddr3",
+            Self::Ddr4 => "ddr4",
+            Self::Ddr5 => "ddr5",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HammerMode {
     DoubleSided,
     DoubleSidedAsm,
@@ -41,7 +70,6 @@ impl HammerMode {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FencePolicy {
     None,
@@ -77,6 +105,7 @@ pub struct CliConfig {
     pub mode_str: String,
     pub mode_explicit: bool,
     pub alloc_mode: AllocationMode,
+    pub memory_type: MemoryType,
     pub buffer_size_mb: usize,
     pub calibration_samples: usize,
     pub drama_rounds: u64,
@@ -86,7 +115,7 @@ pub struct CliConfig {
     pub hammer_rounds: u64,
     pub time_limit: Option<Duration>,
     pub sides: usize,
-    pub use_bs_masks: bool,
+    pub preset_masks: bool,
     pub do_hammer: bool,
     pub hammer_mode: HammerMode,
     pub fence_policy: FencePolicy,
@@ -103,16 +132,17 @@ impl CliConfig {
 
         let mut verbose = false;
         let mut mode_str = String::new();
+        let mut memory_type = MemoryType::Ddr4;
         let mut buffer_size_mb: usize = 512;
         let mut calibration_samples: usize = 512;
         let mut drama_rounds: u64 = 100;
-        let mut targets_per_bank: usize = 32;
+        let mut targets_per_bank: usize = 128;
         let mut max_address_bit: usize = 29;
         let mut row_spacing: u64 = 2;
         let mut hammer_rounds: u64 = 1_000_000;
         let mut time_limit: Option<Duration> = None;
         let mut sides: usize = 8;
-        let mut use_bs_masks = false;
+        let mut preset_masks = false;
         let mut do_hammer = false;
         let mut hammer_mode = HammerMode::Uniform;
         let mut fence_policy = FencePolicy::Pair;
@@ -134,6 +164,10 @@ impl CliConfig {
                     mode_str = args[i + 1].to_ascii_lowercase();
                     i += 1;
                 }
+                "--memory-type" if i + 1 < args.len() => {
+                    memory_type = MemoryType::parse(&args[i + 1])?;
+                    i += 1;
+                }
                 "--buffer-size-mb" if i + 1 < args.len() => {
                     buffer_size_mb = args[i + 1]
                         .parse()
@@ -152,8 +186,8 @@ impl CliConfig {
                         .map_err(|_| format!("Invalid --rounds value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
-                "--bs-masks" => {
-                    use_bs_masks = true;
+                "--preset-masks" => {
+                    preset_masks = true;
                 }
                 "--targets-per-bank" if i + 1 < args.len() => {
                     targets_per_bank = args[i + 1]
@@ -220,6 +254,13 @@ impl CliConfig {
             other => return Err(format!("Unsupported --mode '{}'. Valid options: 1gb", other)),
         };
 
+        if preset_masks && memory_type != MemoryType::Ddr4 {
+            return Err(format!(
+                "--preset-masks is only valid with --memory-type ddr4 and AMD Ryzen 5600 CPU (got '{}')",
+                memory_type.as_str()
+            ));
+        }
+
         if buffer_size_mb == 0 || buffer_size_mb > 1024 || !buffer_size_mb.is_multiple_of(2) {
             return Err(format!(
                 "--buffer-size-mb must be an even value between 2 and 1024 MB (got {} MB).",
@@ -244,6 +285,7 @@ impl CliConfig {
             mode_str,
             mode_explicit: true,
             alloc_mode,
+            memory_type,
             buffer_size_mb,
             calibration_samples,
             drama_rounds,
@@ -253,14 +295,13 @@ impl CliConfig {
             hammer_rounds,
             time_limit,
             sides,
-            use_bs_masks,
+            preset_masks,
             do_hammer,
             hammer_mode,
             fence_policy,
         }))
     }
 
-    /// Parse a duration string: "15m", "30m", "1h", "6h", "12h", or plain seconds.
     /// Parse a duration string: "5s", "45s", "15m", "30m", "1h", "6h", "12h", or plain seconds.
     fn parse_duration(s: &str) -> Result<Duration, String> {
         let s = s.trim().to_ascii_lowercase();
@@ -311,6 +352,12 @@ impl CliConfig {
             "--mode",
             &format!("{} ({:?})", self.mode_str, self.alloc_mode),
             mode_status,
+        ]);
+        table.add_row([
+            "Memory Type",
+            "--memory-type",
+            self.memory_type.as_str(),
+            "[OK] ddr3 | ddr4 | ddr5",
         ]);
         table.add_row([
             "Physical Slab Size",
@@ -389,6 +436,7 @@ impl CliConfig {
             "Usage: forgehammer [OPTIONS]\n\n\
              Options:\n  \
                --mode <1gb>                 Hugepage allocation mode (default: 1gb)\n  \
+               --memory-type <TYPE>         DRAM generation: ddr3 | ddr4 | ddr5 (default: ddr4)\n  \
                --buffer-size-mb <N>         Physical slab size in MB [1..1024] (default: 512)\n  \
                --samples <N>                Random calibration pairs for KDE [>= 64] (default: 512)\n  \
                --rounds <N>                 Alternating access rounds per pair [>= 10] (default: 100)\n  \
@@ -400,11 +448,10 @@ impl CliConfig {
                --sides <N>                  Number of aggressor sides (default: 8)\n  \
                --hammer-mode <MODE>         double | double-asm | uniform | frequency | sweep | all\n  \
                --fence-policy <POLICY>      none | pair | full  (default: pair)\n  \
-               --bs-masks                   Use Blacksmith hardcoded bank masks\n  \
+               --preset-masks               Use example AMD DDR4 bank masks (requires --memory-type ddr4)\n  \
                --hammer                     Enable hammering phase\n  \
                --verbosity, -v              Enable detailed pagemap & probe builder trace tables\n  \
                --help, -h                   Show this help"
         );
     }
 }
-

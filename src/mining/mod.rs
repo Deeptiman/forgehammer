@@ -1,4 +1,4 @@
-pub mod bank_discovery;
+pub mod address_pair_sampling;
 pub mod bank_function;
 pub mod bank_mapper;
 pub mod bitflip;
@@ -7,3 +7,4 @@ pub mod ras_cas_layout;
 pub mod row_mapper;
 pub mod trr;
 pub mod verifier;
+pub mod bank_pool;

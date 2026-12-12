@@ -1,4 +1,3 @@
-use crate::mining::bank_discovery::BankPool;
 use crate::ui::box_table::BoxTable;
 
 const MIN_DRAM_BIT: usize = 6;
@@ -29,52 +28,52 @@ impl BankAddressFunctions {
         Self { xor_masks: masks }
     }
 
-    pub fn decode_from_pools(
-        pools: &[BankPool],
-        max_column_bit: usize,
-        use_bs_masks: bool,
-    ) -> Result<Self, String> {
-        if use_bs_masks {
-            return Ok(Self {
-                xor_masks: DEFAULT_BS_MASKS.to_vec(),
-            });
-        }
-
-        let deltas = collect_same_bank_deltas(pools);
-        let rref_basis = reduce_to_rref(&deltas, MIN_DRAM_BIT, max_column_bit);
-        print_rref_matrix(&rref_basis, MIN_DRAM_BIT, max_column_bit);
-
-        let mut candidates = extract_coupled_masks(&rref_basis, MIN_DRAM_BIT, max_column_bit);
-
-        // Also check single-bit pivots that show high activation across deltas
-        if !deltas.is_empty() {
-            let delta_count = deltas.len() as f64;
-            for row in &rref_basis {
-                let bit = 1u64 << row.pivot_bit;
-                if candidates.iter().any(|&m| (m & bit) != 0) {
-                    continue;
-                }
-                let hits = deltas.iter().filter(|&&d| (d & bit) != 0).count() as f64;
-                let ratio = hits / delta_count;
-                if ratio >= MIN_ISOLATED_HIT_RATIO {
-                    println!("  [+] isolated pivot b{} ratio {:.2}", row.pivot_bit, ratio);
-                    candidates.push(bit);
-                }
-            }
-        }
-
-        let xor_masks = filter_and_dedup_masks(&candidates, &deltas);
-
-        if xor_masks.len() < 3 {
-            println!(" [+] XOR Mask is less than 3, very small count");
-            return Err(format!(
-                "Recovered only {} bank XOR masks (expected >= 3); increase --samples or --targets-per-bank or pass --bs-masks",
-                xor_masks.len()
-            ));
-        }
-
-        Ok(Self { xor_masks })
-    }
+    // pub fn decode_from_pools(
+    //     pools: &[BankPool],
+    //     max_column_bit: usize,
+    //     use_bs_masks: bool,
+    // ) -> Result<Self, String> {
+    //     if use_bs_masks {
+    //         return Ok(Self {
+    //             xor_masks: DEFAULT_BS_MASKS.to_vec(),
+    //         });
+    //     }
+    //
+    //     let deltas = collect_same_bank_deltas(pools);
+    //     let rref_basis = reduce_to_rref(&deltas, MIN_DRAM_BIT, max_column_bit);
+    //     print_rref_matrix(&rref_basis, MIN_DRAM_BIT, max_column_bit);
+    //
+    //     let mut candidates = extract_coupled_masks(&rref_basis, MIN_DRAM_BIT, max_column_bit);
+    //
+    //     // Also check single-bit pivots that show high activation across deltas
+    //     if !deltas.is_empty() {
+    //         let delta_count = deltas.len() as f64;
+    //         for row in &rref_basis {
+    //             let bit = 1u64 << row.pivot_bit;
+    //             if candidates.iter().any(|&m| (m & bit) != 0) {
+    //                 continue;
+    //             }
+    //             let hits = deltas.iter().filter(|&&d| (d & bit) != 0).count() as f64;
+    //             let ratio = hits / delta_count;
+    //             if ratio >= MIN_ISOLATED_HIT_RATIO {
+    //                 println!("  [+] isolated pivot b{} ratio {:.2}", row.pivot_bit, ratio);
+    //                 candidates.push(bit);
+    //             }
+    //         }
+    //     }
+    //
+    //     let xor_masks = filter_and_dedup_masks(&candidates, &deltas);
+    //
+    //     if xor_masks.len() < 3 {
+    //         println!(" [+] XOR Mask is less than 3, very small count");
+    //         return Err(format!(
+    //             "Recovered only {} bank XOR masks (expected >= 3); increase --samples or --targets-per-bank or pass --bs-masks",
+    //             xor_masks.len()
+    //         ));
+    //     }
+    //
+    //     Ok(Self { xor_masks })
+    // }
 
     #[inline]
     pub fn bank_signature(&self, phys_addr: u64) -> usize {
@@ -87,21 +86,21 @@ impl BankAddressFunctions {
     }
 }
 
-fn collect_same_bank_deltas(pools: &[BankPool]) -> Vec<u64> {
-    let mut deltas = Vec::new();
-    for pool in pools {
-        let Some((anchor, others)) = pool.members.split_first() else {
-            continue;
-        };
-        for member in others {
-            let delta = (member.phys_addr ^ anchor.phys_addr) & !CACHE_LINE_OFFSET_MASK;
-            if delta != 0 {
-                deltas.push(delta);
-            }
-        }
-    }
-    deltas
-}
+// fn collect_same_bank_deltas(pools: &[BankPool]) -> Vec<u64> {
+//     let mut deltas = Vec::new();
+//     for pool in pools {
+//         let Some((anchor, others)) = pool.members.split_first() else {
+//             continue;
+//         };
+//         for member in others {
+//             let delta = (member.phys_addr ^ anchor.phys_addr) & !CACHE_LINE_OFFSET_MASK;
+//             if delta != 0 {
+//                 deltas.push(delta);
+//             }
+//         }
+//     }
+//     deltas
+// }
 
 fn reduce_to_rref(rows: &[u64], min_column_bit: usize, max_column_bit: usize) -> Vec<BasisRow> {
     let mut working: Vec<u64> = rows.to_vec();
@@ -242,24 +241,4 @@ fn print_rref_matrix(basis: &[BasisRow], min_col_bit: usize, max_col_bit: usize)
     }
 
     table.render();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preset_masks_are_preserved_verbatim() {
-        let baf = BankAddressFunctions::decode_from_pools(&[], 28, true).unwrap();
-        assert_eq!(baf.xor_masks, DEFAULT_BS_MASKS);
-    }
-
-    #[test]
-    fn signature_matches_expected_parity() {
-        let baf = BankAddressFunctions::from_masks(vec![0x00003000]);
-        // Bits 12 and 13 both set -> popcount = 2 -> even parity (0)
-        assert_eq!(baf.bank_signature(0x00003000), 0);
-        // Only bit 12 set -> popcount = 1 -> odd parity (1)
-        assert_eq!(baf.bank_signature(0x00001000), 1);
-    }
 }

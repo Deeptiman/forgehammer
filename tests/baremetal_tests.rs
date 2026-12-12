@@ -1,6 +1,6 @@
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
-use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
+use forgehammer::mining::address_pair_sampling::{AddressPairSamplingConfig, AddressPairSamplingEngine};
 use forgehammer::mining::bank_function::BankAddressFunctions;
 use forgehammer::mining::bank_mapper::BankMapper;
 use forgehammer::mining::ras_cas_layout::RasCasLayout;
@@ -14,8 +14,8 @@ fn test_baremetal_pipeline_execution() -> Result<(), Box<dyn std::error::Error>>
 
     PageMapInspector::inspect_buffer_frames(&buffer)?;
 
-    let discovery_cfg = BankDiscoveryConfig::default();
-    let discovery = BankDiscoveryEngine::discover(&buffer, discovery_cfg)?;
+    let discovery_cfg = AddressPairSamplingConfig::default();
+    let discovery = AddressPairSamplingEngine::discover(&buffer, discovery_cfg)?;
 
     assert!(
         discovery.bank_pools.len() >= 4,

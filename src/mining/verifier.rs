@@ -166,14 +166,14 @@ impl BankConflictVerifier {
                         break;
                     }
                     let peer = &addrs[p_idx];
-                    let delta = anchor.phys_addr ^ peer.phys_addr;
+                    let delta = anchor.physical_addr ^ peer.physical_addr;
 
                     // Same row: no RAS bits differ.
                     if delta & row_mask == 0 {
                         continue;
                     }
 
-                    let latency = Self::probe_pair_median(anchor.virt_addr, peer.virt_addr, rounds);
+                    let latency = Self::probe_pair_median(anchor.virtual_addr, peer.virtual_addr, rounds);
                     let conflict = latency > tau;
                     if conflict {
                         conflicts += 1;
@@ -185,8 +185,8 @@ impl BankConflictVerifier {
                         if dumped < 8 {
                             table.add_row([
                                 format!("B{:02}", bucket.signature),
-                                format!("{:#012x}", anchor.phys_addr),
-                                format!("{:#012x}", peer.phys_addr),
+                                format!("{:#012x}", anchor.physical_addr),
+                                format!("{:#012x}", peer.physical_addr),
                                 format!("{:#012x}", delta),
                                 "cross".to_string(),
                                 format!("{}", latency),
@@ -247,7 +247,7 @@ impl BankConflictVerifier {
                 for k in 0..pair_count {
                     let addr_a = &bucket_a.addresses[k % bucket_a.addresses.len()];
                     let addr_b = &bucket_b.addresses[k % bucket_b.addresses.len()];
-                    let latency = Self::probe_pair_median(addr_a.virt_addr, addr_b.virt_addr, rounds);
+                    let latency = Self::probe_pair_median(addr_a.virtual_addr, addr_b.virtual_addr, rounds);
                     if latency > tau {
                         cross_bank_conflicts += 1;
                     }

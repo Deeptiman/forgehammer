@@ -1,6 +1,6 @@
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
-use crate::mining::bank_discovery::BankAddress;
+use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_function::BankAddressFunctions;
 use crate::timer::latency::is_row_conflict;
 use crate::ui::box_table::BoxTable;
@@ -63,7 +63,7 @@ pub struct LayoutScore {
 impl RasCasLayout {
     pub unsafe fn isolate(
         buffer: &HugePageBuffer,
-        anchor: &BankAddress,
+        anchor: &Address,
         bank_fns: &BankAddressFunctions,
         tau: u64,
         rounds: u64,
@@ -71,8 +71,8 @@ impl RasCasLayout {
         verbose: bool,
     ) -> Result<(Self, LayoutScore), String> {
         let base_vaddr = buffer.virtual_addr();
-        let (_, anchor_pfn) = PageMapInspector::virtual_to_physical(base_vaddr + anchor.offset as u64)?;
-        let anchor_page_base = anchor.offset & !PAGE_MASK;
+        let (_, anchor_pfn) = PageMapInspector::virtual_to_physical(base_vaddr + anchor.page_offset as u64)?;
+        let anchor_page_base = anchor.page_offset & !PAGE_MASK;
         let slab_size = buffer.size();
 
         let mut row_mask = 0u64;
@@ -82,7 +82,7 @@ impl RasCasLayout {
             Some(BoxTable::new(
                 &format!(
                     "UNIFIED SAME-BANK PROBE BUILDER TRACE (Anchor Bank B{:02})",
-                    bank_fns.bank_signature(anchor.phys_addr)
+                    bank_fns.bank_signature(anchor.physical_addr)
                 ),
                 [
                     "Target",
@@ -102,12 +102,12 @@ impl RasCasLayout {
 
         for test_bit in (CACHE_LINE_BITS as usize)..=max_address_bit {
             let probe = SameBankProbe::build(
-                anchor.phys_addr,
+                anchor.physical_addr,
                 test_bit,
                 bank_fns,
                 trace_table.as_mut(),
             );
-            let target_phys = anchor.phys_addr ^ probe.delta_mask;
+            let target_phys = anchor.physical_addr ^ probe.delta_mask;
 
             let bit_role = match Self::resolve_buffer_ptr(
                 base_vaddr,
@@ -118,7 +118,7 @@ impl RasCasLayout {
             )? {
                 Some(target_ptr) => {
                     let is_conflict =
-                        unsafe { is_row_conflict(anchor.virt_addr, target_ptr, tau, rounds) };
+                        unsafe { is_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
                     if is_conflict {
                         row_mask |= 1u64 << test_bit;
                         BitRole::Row

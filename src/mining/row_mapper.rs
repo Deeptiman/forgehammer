@@ -1,6 +1,6 @@
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
-use crate::mining::bank_discovery::BankAddress;
+use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_function::BankAddressFunctions;
 use crate::mining::ras_cas_layout::{DramCoordinates, RasCasLayout};
 
@@ -8,7 +8,7 @@ const CACHE_LINE: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct DecodedRow {
-    pub address: BankAddress,
+    pub address: Address,
     pub coords: DramCoordinates,
 }
 
@@ -87,10 +87,10 @@ impl RowMapper {
 
             if bank == target_bank && seen_rows.insert(coords.row) {
                 rows.push(DecodedRow {
-                    address: BankAddress {
-                        virt_addr: unsafe { (translator.base_virt as *const u8).add(offset) },
-                        phys_addr: phys,
-                        offset,
+                    address: Address {
+                        virtual_addr: unsafe { (translator.base_virt as *const u8).add(offset) },
+                        physical_addr: phys,
+                        page_offset: offset,
                     },
                     coords,
                 });

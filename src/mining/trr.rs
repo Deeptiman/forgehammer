@@ -143,9 +143,9 @@ impl TargetRowRefresh {
             return Err("Expected at least 2 aggressors and 1 victim".into());
         }
 
-        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virt_addr as *mut u8).collect();
-        let a = aggressors[0].address.virt_addr;
-        let b = aggressors[1].address.virt_addr;
+        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virtual_addr as *mut u8).collect();
+        let a = aggressors[0].address.virtual_addr;
+        let b = aggressors[1].address.virtual_addr;
 
         let bytes = cfg.lines_per_row * 64;
         let start = std::time::Instant::now();
@@ -178,9 +178,9 @@ impl TargetRowRefresh {
             return Err("Expected at least 2 aggressors and 1 victim".into());
         }
 
-        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virt_addr as *mut u8).collect();
-        let a = aggressors[0].address.virt_addr;
-        let b = aggressors[1].address.virt_addr;
+        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virtual_addr as *mut u8).collect();
+        let a = aggressors[0].address.virtual_addr;
+        let b = aggressors[1].address.virtual_addr;
 
         let bytes = cfg.lines_per_row * 64;
         let start = std::time::Instant::now();
@@ -213,8 +213,8 @@ impl TargetRowRefresh {
             return Err("No neighbor victim rows found".into());
         }
 
-        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virt_addr as *mut u8).collect();
-        let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virt_addr).collect();
+        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virtual_addr as *mut u8).collect();
+        let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
 
         let bytes = cfg.lines_per_row * 64;
         let start = std::time::Instant::now();
@@ -252,8 +252,8 @@ impl TargetRowRefresh {
             return Err("No neighbor victim rows found".into());
         }
 
-        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virt_addr as *mut u8).collect();
-        let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virt_addr).collect();
+        let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virtual_addr as *mut u8).collect();
+        let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
 
         let pattern = Hammer::build_biased_pattern(agg_ptrs.len(), base_period);
         let bytes = cfg.lines_per_row * 64;
