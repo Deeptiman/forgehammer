@@ -136,7 +136,7 @@ impl CliConfig {
         let mut buffer_size_mb: usize = 512;
         let mut calibration_samples: usize = 512;
         let mut drama_rounds: u64 = 100;
-        let mut targets_per_bank: usize = 128;
+        let mut targets_per_bank: usize = 32;
         let mut max_address_bit: usize = 29;
         let mut row_spacing: u64 = 2;
         let mut hammer_rounds: u64 = 1_000_000;

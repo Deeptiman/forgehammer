@@ -2,7 +2,7 @@ use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode, Mem
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{AddressSample, AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES};
-use forgehammer::mining::bank_function::BankAddressFunctions;
+use forgehammer::mining::bank_function::{print_recovered_bank_xor_masks, BankAddressFunctions, evaluate_recovered_address_functions, Phase3GateThresholds};
 use forgehammer::mining::bank_mapper::BankMapper;
 use forgehammer::mining::bitflip::BitFlipScanner;
 use forgehammer::mining::hammer::{FencePolicy, Hammer};
@@ -124,11 +124,6 @@ fn run() -> Result<(), String> {
         result.verdict_reason
     );
 
-    let pool_cfg = BankPoolConfig {
-        drama_rounds: cli.drama_rounds,
-        verbose: cli.verbose,
-    };
-
     let tau = elected_samples
         .iter()
         .map(|s| s.latency_cycles)
@@ -139,17 +134,49 @@ fn run() -> Result<(), String> {
                 .to_string()
         })?;
 
-    let pool_report = BankPoolBuilder::seed_anchors(&buffer, tau, pool_cfg)?;
+    let pool_cfg = BankPoolConfig {
+        drama_rounds: cli.drama_rounds,
+        targets_per_bank: cli.targets_per_bank,
+        verbose: cli.verbose,
+    };
+
+    let pool_report = BankPoolBuilder::build_pools(&buffer, tau, pool_cfg)?;
 
     println!(
-        "[PHASE-3 STEP-1] seeded_pools={}",
+        "[PHASE-3 STEP-2] complete_pools={} (targets_per_bank={}, tau={})",
         pool_report.pools.len(),
+        32,
+        tau,
     );
 
     if pool_report.pools.is_empty() {
-        return Err("Phase-3 Step-1 failed: no seeded bank anchor pairs found".to_string());
+        return Err("Phase-3 Step-2 failed: no bank pools reached target size".to_string());
     }
 
+    let address_functions = BankAddressFunctions::decode_from_pools(&pool_report.pools, cli.max_address_bit);
+
+    print_recovered_bank_xor_masks(&pool_report.pools, cli.targets_per_bank, &address_functions.xor_masks);
+
+    let gate = evaluate_recovered_address_functions(
+        &address_functions,
+        &pool_report.pools,
+        cli.targets_per_bank,
+        tau,
+        cli.drama_rounds,
+        address_functions.xor_masks.len(),
+        Phase3GateThresholds::default(),
+    );
+
+    println!(
+        "[PHASE-3 GATE] verdict={} pure_pools={} distinct_sigs={} same_sig={}/{} diff_sig={}/{}",
+        if gate.passed { "PASS" } else { "FAIL" },
+        gate.pure_kept_pools,
+        gate.distinct_signatures,
+        gate.same_sig_conflict_hits,
+        gate.same_sig_trials,
+        gate.diff_sig_clean_hits,
+        gate.diff_sig_trials,
+    );
 
     // let (raw_latencies, probe_records) = unsafe {
     //     probe_with_pagemap(&buffer, &discovery_cfg, cli.verbose)?
