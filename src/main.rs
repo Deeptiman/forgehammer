@@ -17,7 +17,7 @@ use forgehammer::ui::gate::{
 };
 use std::time::{Duration, Instant};
 use forgehammer::core::kde::{KdeConfig, KdeElector, Phase2Verdict};
-use forgehammer::mining::bank_pool::{BankPoolBuilder, BankPoolConfig, Phase3Verdict};
+use forgehammer::mining::bank_pool::{BankPoolBuilder, BankPoolConfig};
 
 fn main() {
     if let Err(err) = run() {
@@ -124,56 +124,32 @@ fn run() -> Result<(), String> {
         result.verdict_reason
     );
 
-    const AMD_DDR4_EXAMPLE_MASKS: [u64; 4] = [0x0222_8000, 0x0445_0000, 0x1110_4000, 0x0000_3000];
-
-    let preset_masks = if cli.preset_masks {
-        match cli.memory_type {
-            MemoryType::Ddr4 => Some(AMD_DDR4_EXAMPLE_MASKS.to_vec()),
-            other => {
-                return Err(format!(
-                    "Example DDR4 masks are only valid for --memory-type ddr4 (got {:?})",
-                    other
-                ));
-            }
-        }
-    } else {
-        None
-    };
-
-    let mask_source_label = if preset_masks.is_some() {
-        "amd-ddr4-example"
-    } else {
-        "dynamic-gf2-rref"
-    };
-
     let pool_cfg = BankPoolConfig {
-        max_column_bit: 29,
-        stride_bytes: 4096,
-        addresses_per_bank: 32,
-        preset_masks,
+        drama_rounds: cli.drama_rounds,
         verbose: cli.verbose,
     };
 
-    let pool_report = BankPoolBuilder::build_from_elected(
-        &buffer,
-        &elected_samples,
-        pool_cfg,
-        Some(phase1.pfn_cache()),
-    )?;
+    let tau = elected_samples
+        .iter()
+        .map(|s| s.latency_cycles)
+        .filter(|&lat| lat > 0)
+        .min()
+        .ok_or_else(|| {
+            "Cannot determine conflict threshold tau: elected_samples has no positive latencies"
+                .to_string()
+        })?;
+
+    println!("Tau: {}", tau);
+
+    let pool_report = BankPoolBuilder::seed_anchors(&buffer, tau, pool_cfg)?;
 
     println!(
-        "[PHASE-3] {} ({}; source={}, masks={}, non_empty_buckets={}/{}, pool_len={})",
-        pool_report.verdict.as_str(),
-        pool_report.verdict_reason,
-        mask_source_label,
-        pool_report.functions.xor_masks.len(),
-        pool_report.non_empty_buckets,
-        pool_report.buckets.len(),
-        pool_report.bank_pool.len(),
+        "[PHASE-3 STEP-1] seeded_pools={}",
+        pool_report.pools.len(),
     );
 
-    if pool_report.verdict == Phase3Verdict::Failed {
-        return Err(format!("Phase-3 failed: {}", pool_report.verdict_reason));
+    if pool_report.pools.is_empty() {
+        return Err("Phase-3 Step-1 failed: no seeded bank anchor pairs found".to_string());
     }
 
 
