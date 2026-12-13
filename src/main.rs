@@ -139,8 +139,6 @@ fn run() -> Result<(), String> {
                 .to_string()
         })?;
 
-    println!("Tau: {}", tau);
-
     let pool_report = BankPoolBuilder::seed_anchors(&buffer, tau, pool_cfg)?;
 
     println!(

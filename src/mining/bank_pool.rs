@@ -58,6 +58,8 @@ impl BankPoolBuilder {
             )?
         };
 
+        print_seeded_anchors(base_ptr, &pools);
+
         Ok(BankPoolReport { pools })
     }
 }
@@ -96,6 +98,76 @@ unsafe fn measure_clean_pair(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) ->
     total_cycles / n
 }
 
+unsafe fn seed_bank_anchors(
+    base_ptr: *const u8,
+    slab_bytes: usize,
+    tau: u64,
+    rounds: u64,
+) -> Result<Vec<BankPool>, String> {
+    let mut rng = rand::rng();
+    let total_lines = slab_bytes / 64;
+    let mut pools: Vec<BankPool> = Vec::new();
+    let mut consecutive_misses = 0usize;
+
+    println!("Conflict Threshold: {}", tau);
+    println!("Total Lines: {}", total_lines);
+    eprintln!(
+        "[SEED-START] base={:#x} slab_bytes={} total_lines={} tau={} rounds={} max_pools=64 max_misses=512",
+        base_ptr as usize, slab_bytes, total_lines, tau, rounds
+    );
+
+    while consecutive_misses < 512 && pools.len() < 64 {
+        let off_a = rng.random_range(0..total_lines) * 64;
+        let off_b = rng.random_range(0..total_lines) * 64;
+        if off_a == off_b {
+            continue;
+        }
+
+        let ptr_a = unsafe { base_ptr.add(off_a) };
+        let ptr_b = unsafe { base_ptr.add(off_b) };
+
+        if unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) } <= tau
+            || unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) } <= tau
+        {
+            consecutive_misses += 1;
+            eprintln!(
+                "[SEED-MISS-CONFLICT] off_a={:#010x} off_b={:#010x} tau={} streak={}",
+                off_a, off_b, tau, consecutive_misses
+            );
+            continue;
+        }
+
+        let already_known = pools.iter().any(|p| {
+            let m0 = p.members[0].virtual_addr;
+            let m1 = p.members[1].virtual_addr;
+            unsafe {
+                (measure_clean_pair(ptr_a, m0, rounds) > tau && measure_clean_pair(ptr_a, m1, rounds) > tau)
+                    || (measure_clean_pair(ptr_b, m0, rounds) > tau && measure_clean_pair(ptr_b, m1, rounds) > tau)
+            }
+        });
+
+        if already_known {
+            consecutive_misses += 1;
+            continue;
+        }
+
+        let addr_a = build_bank_address(base_ptr, off_a);
+        let addr_b = build_bank_address(base_ptr, off_b);
+
+        println!("[SEED-HIT] ...... ");
+
+        pools.push(BankPool {
+            bank_id: 0,
+            members: vec![
+                addr_a?,
+                addr_b?,
+            ],
+        });
+        consecutive_misses = 0;
+    }
+    Ok(pools)
+}
+
 #[inline]
 fn build_bank_address(base_ptr: *const u8, byte_offset: usize) -> Result<Address, String> {
     let virt_addr = unsafe { base_ptr.add(byte_offset) };
@@ -106,118 +178,6 @@ fn build_bank_address(base_ptr: *const u8, byte_offset: usize) -> Result<Address
         physical_addr: phys_addr,
         page_offset: byte_offset,
     })
-}
-
-unsafe fn seed_bank_anchors(
-    base_ptr: *const u8,
-    slab_bytes: usize,
-    tau: u64,
-    rounds: u64,
-) -> Result<Vec<BankPool>, String> {
-    let mut rng = rand::rng();
-    let total_lines = slab_bytes / CACHE_LINE_BYTES;
-    if total_lines < 2 {
-        return Err("Slab too small to sample distinct 64B cache lines".to_string());
-    }
-
-    let mut pools: Vec<BankPool> = Vec::new();
-    let mut consecutive_misses = 0usize;
-    let mut attempts = 0usize;
-    let mut same_offset_skips = 0usize;
-    let mut non_conflict_misses = 0usize;
-    let mut already_known_misses = 0usize;
-
-    eprintln!(
-        "[SEED-START] base={:#x} slab_bytes={} total_lines={} tau={} rounds={} max_pools=64 max_misses=512",
-        base_ptr as usize, slab_bytes, total_lines, tau, rounds
-    );
-
-    while consecutive_misses < 512 && pools.len() < 64 {
-        let off_a = rng.random_range(0..total_lines) * CACHE_LINE_BYTES;
-        let off_b = rng.random_range(0..total_lines) * CACHE_LINE_BYTES;
-        if off_a == off_b {
-            same_offset_skips += 1;
-            continue;
-        }
-
-        attempts += 1;
-        let ptr_a = unsafe { base_ptr.add(off_a) };
-        let ptr_b = unsafe { base_ptr.add(off_b) };
-
-        let lat_1 = unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) };
-        let lat_2 = if lat_1 > tau {
-            unsafe { measure_clean_pair(ptr_a, ptr_b, rounds) }
-        } else {
-            0
-        };
-
-        if lat_1 <= tau || lat_2 <= tau {
-            consecutive_misses += 1;
-            non_conflict_misses += 1;
-            if consecutive_misses <= 8 || consecutive_misses % 128 == 0 {
-                eprintln!(
-                    "[SEED-MISS-CONFLICT] attempt={} off_a={:#010x} off_b={:#010x} lat1={} lat2={} tau={} streak={}",
-                    attempts, off_a, off_b, lat_1, lat_2, tau, consecutive_misses
-                );
-            }
-            continue;
-        }
-
-        let mut matched_pool: Option<usize> = None;
-        for p in &pools {
-            let m0 = p.members[0].virtual_addr;
-            let m1 = p.members[1].virtual_addr;
-            let hit = unsafe {
-                (measure_clean_pair(ptr_a, m0, rounds) > tau
-                    && measure_clean_pair(ptr_a, m1, rounds) > tau)
-                    || (measure_clean_pair(ptr_b, m0, rounds) > tau
-                    && measure_clean_pair(ptr_b, m1, rounds) > tau)
-            };
-            if hit {
-                matched_pool = Some(p.bank_id);
-                break;
-            }
-        }
-
-        if let Some(matched_id) = matched_pool {
-            consecutive_misses += 1;
-            already_known_misses += 1;
-            eprintln!(
-                "[SEED-MISS-KNOWN] attempt={} off_a={:#010x} off_b={:#010x} lat1={} lat2={} matched_pool=B{:02} streak={}",
-                attempts, off_a, off_b, lat_1, lat_2, matched_id, consecutive_misses
-            );
-            continue;
-        }
-
-        let addr_a = build_bank_address(base_ptr, off_a)?;
-        let addr_b = build_bank_address(base_ptr, off_b)?;
-        let bank_id = pools.len();
-
-        eprintln!(
-            "[SEED-HIT] pool=B{:02} attempt={} off_a={:#010x} phys_a={:#018x} off_b={:#010x} phys_b={:#018x} lat1={} lat2={}",
-            bank_id, attempts, off_a, addr_a.physical_addr, off_b, addr_b.physical_addr, lat_1, lat_2
-        );
-
-        pools.push(BankPool {
-            bank_id,
-            members: vec![addr_a, addr_b],
-        });
-        consecutive_misses = 0;
-    }
-
-    eprintln!(
-        "[SEED-END] pools={} attempts={} same_offset_skips={} conflict_misses={} known_misses={} final_streak={}",
-        pools.len(),
-        attempts,
-        same_offset_skips,
-        non_conflict_misses,
-        already_known_misses,
-        consecutive_misses
-    );
-
-    print_seeded_anchors(base_ptr, &pools);
-
-    Ok(pools)
 }
 
 fn print_seeded_anchors(base_ptr: *const u8, pools: &[BankPool]) {
