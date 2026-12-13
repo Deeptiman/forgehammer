@@ -10,57 +10,88 @@ const CACHE_LINE_OFFSET_MASK: u64 = 0x3F;
 
 const MIN_COMPLETE_POOL_MEMBERS: usize = 32;
 
+/// A single reduced row in the GF(2) Reduced Row Echelon Form (RREF) basis.
+///
+/// `pivot_bit` is the bit index where this basis row owns a leading `1`,
+/// and `row_bits` holds the full GF(2) bit-vector after elimination across pivot columns.
 #[derive(Clone, Copy, Debug)]
 struct BasisRow {
     pivot_bit: usize,
     row_bits: u64,
 }
 
+/// Recovered GF(2) linear bank-selection masks (`sig = parity(phys_addr & mask[i]) << i`).
 #[derive(Clone, Debug)]
 pub struct BankAddressFunctions {
+    /// Independent XOR parity masks over physical address bits.
     pub xor_masks: Vec<u64>,
 }
 
 impl BankAddressFunctions {
+    /// Recovers bank XOR hash masks from timing-clustered same-bank pools:
+    /// 1. Local sweep scores each pool's GF(2) rank to filter out noisy/outlier pools.
+    /// 2. Global sweep runs RREF over combined clean deltas to build `BasisRow`s.
+    /// 3. Non-pivot columns give coupled XOR masks, simplified to the fewer set bits.
     pub fn decode_from_pools(pools: &[BankPool], max_column_bit: usize) -> Self {
-        let deltas = collect_same_bank_deltas(pools, MIN_DRAM_BIT, max_column_bit);
-        let rref_basis = reduce_to_rref(deltas, MIN_DRAM_BIT, max_column_bit);
-        print_rref_matrix(&rref_basis, MIN_DRAM_BIT, max_column_bit);
-        let mut xor_masks = extract_coupled_masks(&rref_basis, MIN_DRAM_BIT, max_column_bit);
-        canonicalize_masks(&mut xor_masks);
+        let clean_deltas = collect_clean_bank_deltas(pools, MIN_DRAM_BIT, max_column_bit);
+        let row_basis = apply_rref(clean_deltas, MIN_DRAM_BIT, max_column_bit);
+        let mut xor_masks = extract_masks_with_multiple_address_bits(&row_basis, MIN_DRAM_BIT, max_column_bit);
+        normalize_extracted_masks(&mut xor_masks);
 
+        print_rref_matrix(&row_basis, MIN_DRAM_BIT, max_column_bit);
         Self { xor_masks }
     }
 
+    /// Computes the bank signature for a physical address by taking the GF(2) parity
+    /// (XOR-sum of set bits) under each recovered mask.
     #[inline]
     pub fn bank_signature(&self, phys_addr: u64) -> usize {
-        let mut sig = 0usize;
+        let mut signature = 0usize;
         for (i, &mask) in self.xor_masks.iter().enumerate() {
             let parity = ((phys_addr & mask).count_ones() & 1) as usize;
-            sig |= parity << i;
+            signature |= parity << i;
         }
-        sig
+        signature
     }
 }
 
-fn pool_anchor_deltas(pool: &BankPool) -> Vec<u64> {
+/// Collects non-zero XOR bit differences (`member ^ anchor`) between each non-anchor pool member
+/// and `pool.members[0]`.
+fn collect_pool_members_xor_diffs(pool: &BankPool) -> Vec<u64> {
     let Some((anchor, others)) = pool.members.split_first() else {
         return Vec::new();
     };
-    others.iter()
-        .map(|member| {
-            (member.physical_addr ^ anchor.physical_addr) & !CACHE_LINE_OFFSET_MASK
-        })
+    others
+        .iter()
+        .map(|member| (member.physical_addr ^ anchor.physical_addr) & !CACHE_LINE_OFFSET_MASK)
         .filter(|&changed_bits| changed_bits != 0)
         .collect()
 }
 
-fn collect_same_bank_deltas(
+/// Local rank sweep for a single pool.
+///
+/// Returns only the GF(2) rank (independent basis-row count) of this pool's anchor-XOR deltas.
+///
+/// Used to rank and filter across all pools without keeping per-pool bases.
+fn compute_pool_independent_basis_row_count(pool: &BankPool, min_column_bit: usize, max_column_bit: usize) -> usize {
+    let deltas = collect_pool_members_xor_diffs(pool);
+    if deltas.is_empty() {
+        return 0;
+    }
+    apply_rref(deltas, min_column_bit, max_column_bit).len()
+}
+
+/// Filters pools using local GF(2) ranks and merges deltas from pools at `clean_rank`
+/// into a single vector for the global RREF pass.
+///
+/// Pools with `rank > clean_rank` contain extra independent bit patterns (typically from
+/// a cross-bank outlier member sneaking in during timing clustering) and are dropped.
+fn collect_clean_bank_deltas(
     pools: &[BankPool],
     min_column_bit: usize,
     max_column_bit: usize,
 ) -> Vec<u64> {
-    let mut scored: Vec<(usize, usize, Vec<u64>)> = Vec::new();
+    let mut xor_diff_sets: Vec<(usize, usize, Vec<u64>)> = Vec::new();
 
     for pool in pools {
         if pool.members.len() < MIN_COMPLETE_POOL_MEMBERS {
@@ -73,52 +104,65 @@ fn collect_same_bank_deltas(
             continue;
         }
 
-        let pool_deltas = pool_anchor_deltas(pool);
-        if pool_deltas.is_empty() {
+        let basis_rows_count = compute_pool_independent_basis_row_count(pool, min_column_bit, max_column_bit);
+        if basis_rows_count == 0 {
             continue;
         }
 
-        let rank = reduce_to_rref(pool_deltas.clone(), min_column_bit, max_column_bit).len();
-        scored.push((pool.bank_id, rank, pool_deltas));
+        let pool_xor_diffs = collect_pool_members_xor_diffs(pool);
+        xor_diff_sets.push((pool.bank_id, basis_rows_count, pool_xor_diffs));
     }
 
-    let Some(clean_rank) = scored.iter().map(|(_, rank, _)| *rank).min() else {
+    let Some(max_independent_basis_rows) = xor_diff_sets.iter().map(|(_, basis_rows_count, _)| *basis_rows_count).min() else {
         return Vec::new();
     };
 
-    let mut deltas = Vec::new();
-    for (bank_id, rank, pool_deltas) in scored {
-        if rank <= clean_rank {
-            println!("[GF2-FILTER] B{:02}: kept (rank={})", bank_id, rank);
-            deltas.extend(pool_deltas);
+    let mut combined_deltas = Vec::new();
+    for (bank_id, basis_rows, pool_deltas) in xor_diff_sets {
+        if basis_rows <= max_independent_basis_rows {
+            println!("[GF2-FILTER] B{:02}: kept (rank={})", bank_id, basis_rows);
+            combined_deltas.extend(pool_deltas);
         } else {
             println!(
                 "[GF2-FILTER] B{:02}: dropped outlier (rank={} > clean_rank={})",
-                bank_id, rank, clean_rank
+                bank_id, basis_rows, max_independent_basis_rows
             );
         }
     }
 
-    deltas
+    combined_deltas
 }
 
-fn reduce_to_rref(mut rows: Vec<u64>, min_column_bit: usize, max_column_bit: usize) -> Vec<BasisRow> {
+/// GF(2) Gaussian elimination using Reduced Row Echelon Form (RREF).
+///
+/// Iterates bit columns from `min_column_bit` to `max_column_bit`, promoting the first remaining
+/// row with a `1` at `column_bit` into `basis` and XOR-eliminating that bit from both remaining
+/// candidate rows and already-placed basis rows.
+fn apply_rref(
+    mut rows: Vec<u64>,
+    min_column_bit: usize,
+    max_column_bit: usize,
+) -> Vec<BasisRow> {
     let mut basis: Vec<BasisRow> = Vec::new();
 
     for column_bit in min_column_bit..=max_column_bit {
         let column_bit_mask = 1u64 << column_bit;
 
         let Some(pivot_row_idx) = rows.iter().position(|&r| (r & column_bit_mask) != 0) else {
+            // No remaining row has a `1` here: this bit column is a free variable.
             continue;
         };
 
         let pivot_row = rows.swap_remove(pivot_row_idx);
+
+        // Eliminate `column_bit` from all remaining candidate rows.
         for row in &mut rows {
             if (*row & column_bit_mask) != 0 {
                 *row ^= pivot_row;
             }
         }
 
+        // Back/forward-eliminate `column_bit` from existing basis rows to maintain RREF.
         for existing in &mut basis {
             if (existing.row_bits & column_bit_mask) != 0 {
                 existing.row_bits ^= pivot_row;
@@ -130,14 +174,15 @@ fn reduce_to_rref(mut rows: Vec<u64>, min_column_bit: usize, max_column_bit: usi
             row_bits: pivot_row,
         });
     }
+
     basis
 }
 
-fn extract_coupled_masks(
-    basis: &[BasisRow],
-    min_column_bit: usize,
-    max_column_bit: usize,
-) -> Vec<u64> {
+/// Extracts linear parity masks corresponding to non-pivot columns in `basis`.
+///
+/// Each free column `c` combines `1 << c` with `1 << row.pivot_bit` for every basis row that
+/// has a `1` in column `c`, producing a parity mask over coupled address bits.
+fn extract_masks_with_multiple_address_bits(basis: &[BasisRow], min_column_bit: usize, max_column_bit: usize) -> Vec<u64> {
     let mut column_masks = Vec::new();
 
     for column_bit in min_column_bit..=max_column_bit {
@@ -155,6 +200,7 @@ fn extract_coupled_masks(
             }
         }
 
+        // Ignore single-bit trivial masks; bank hash functions XOR multiple address bits.
         if xor_mask.count_ones() >= 2 {
             column_masks.push(xor_mask);
         }
@@ -162,7 +208,9 @@ fn extract_coupled_masks(
     column_masks
 }
 
-fn canonicalize_masks(masks: &mut Vec<u64>) {
+/// Normalizes extracted masks by reducing popcount (set-bit weight) via pairwise XOR
+/// when doing so lowers a mask's Hamming weight, then sorting and deduplicating.
+fn normalize_extracted_masks(masks: &mut Vec<u64>) {
     masks.sort_unstable();
     for i in 0..masks.len() {
         for j in 0..masks.len() {
@@ -176,8 +224,8 @@ fn canonicalize_masks(masks: &mut Vec<u64>) {
     masks.dedup();
 }
 
+/// Formats `val` as a nibble-grouped binary string (`0b...`) padded to a multiple of 4 bits.
 fn format_binary_nibbles(val: u64, max_col_bit: usize) -> String {
-    // Round bit width up to a multiple of 4 (minimum 32 bits to match 8-digit hex)
     let total_bits = ((max_col_bit + 4) & !3).max(32);
     let mut out = String::with_capacity(2 + total_bits + (total_bits / 4));
     out.push_str("0b");
@@ -191,6 +239,7 @@ fn format_binary_nibbles(val: u64, max_col_bit: usize) -> String {
     out
 }
 
+/// Print the GF(2) RREF basis matrix in a formatted CLI box table.
 fn print_rref_matrix(basis: &[BasisRow], min_col_bit: usize, max_col_bit: usize) {
     let bit_header: String = (min_col_bit..=max_col_bit)
         .rev()
@@ -234,6 +283,7 @@ fn print_rref_matrix(basis: &[BasisRow], min_col_bit: usize, max_col_bit: usize)
     table.render();
 }
 
+/// Prints a summary box of the recovered bank XOR hash masks and signature formula.
 pub fn print_recovered_bank_xor_masks(pools: &[BankPool], targets_per_bank: usize, xor_masks: &[u64]) {
     let ui = BoxPrinter::new(123);
     ui.header("RECOVERED BANK XOR HASH FUNCTIONS");
@@ -265,10 +315,14 @@ pub fn print_recovered_bank_xor_masks(pools: &[BankPool], targets_per_bank: usiz
     ui.footer();
 }
 
+/// Configurable pass/fail thresholds for the Phase-3 bank-hash gate check.
 #[derive(Clone, Copy, Debug)]
 pub struct Phase3GateThresholds {
+    /// Minimum number of pools with `>= min_members` whose members all share one signature.
     pub min_pure_pools: usize,
+    /// Minimum fraction of same-signature held-out pairs that measure as a conflict (`lat > tau`).
     pub same_sig_min_ratio: f64,
+    /// Minimum fraction of different-signature held-out pairs that measure clean (`lat <= tau`).
     pub diff_sig_min_ratio: f64,
 }
 
@@ -282,6 +336,7 @@ impl Default for Phase3GateThresholds {
     }
 }
 
+/// Outcome report produced by `evaluate_recovered_address_functions`.
 #[derive(Clone, Debug)]
 pub struct Phase3GateReport {
     pub passed: bool,
@@ -301,8 +356,10 @@ struct TimingCounts {
     diff_sig_trials: usize,
 }
 
+/// Evaluates recovered bank hash functions against pool signature purity,
+/// signature coverage, and held-out hardware timing probes.
 pub fn evaluate_recovered_address_functions(
-    funcs: &BankAddressFunctions,
+    address_funcs: &BankAddressFunctions,
     pools: &[BankPool],
     targets_per_bank: usize,
     tau: u64,
@@ -312,18 +369,17 @@ pub fn evaluate_recovered_address_functions(
 ) -> Phase3GateReport {
     let min_members = targets_per_bank.max(2);
     let (pure_kept_pools, distinct_signatures) =
-        count_signature_per_pool_members(funcs, pools, min_members);
+        count_pure_pools_and_signatures(address_funcs, pools, min_members);
 
-    let timing = unsafe { measure_heldout_timing(funcs, pools, tau, rounds) };
+    let timing = unsafe { probe_conflict_timing(address_funcs, pools, tau, rounds) };
 
     let same_ratio = pass_ratio(timing.same_sig_conflict_hits, timing.same_sig_trials);
     let diff_ratio = pass_ratio(timing.diff_sig_clean_hits, timing.diff_sig_trials);
 
-    // Distinct signatures cannot exceed the number of pure pools kept in this run
     let target_coverage = (1usize << expected_masks).max(1) / 2;
     let min_distinct_sigs = target_coverage.min(pure_kept_pools);
 
-    let mask_count_ok = funcs.xor_masks.len() == expected_masks;
+    let mask_count_ok = address_funcs.xor_masks.len() == expected_masks;
     let pools_ok = pure_kept_pools >= thresholds.min_pure_pools;
     let sigs_ok = distinct_signatures >= min_distinct_sigs;
     let same_ok = same_ratio >= thresholds.same_sig_min_ratio;
@@ -335,7 +391,7 @@ pub fn evaluate_recovered_address_functions(
         println!(
             "[PHASE-3 GATE DETAIL] mask_count_ok={} ({}/{}) pools_ok={} ({}/{}) sigs_ok={} ({}/{}) same_ok={} ({:.2}) diff_ok={} ({:.2})",
             mask_count_ok,
-            funcs.xor_masks.len(),
+            address_funcs.xor_masks.len(),
             expected_masks,
             pools_ok,
             pure_kept_pools,
@@ -361,8 +417,10 @@ pub fn evaluate_recovered_address_functions(
     }
 }
 
-fn count_signature_per_pool_members(
-    funcs: &BankAddressFunctions,
+/// Counts pools with `>= min_members` whose members all hash to a single identical signature,
+/// and returns `(pure_pool_count, distinct_signature_count)`.
+fn count_pure_pools_and_signatures(
+    address_functions: &BankAddressFunctions,
     pools: &[BankPool],
     min_members: usize,
 ) -> (usize, usize) {
@@ -376,7 +434,7 @@ fn count_signature_per_pool_members(
         let sigs: BTreeSet<usize> = pool
             .members
             .iter()
-            .map(|m| funcs.bank_signature(m.physical_addr))
+            .map(|m| address_functions.bank_signature(m.physical_addr))
             .collect();
         if sigs.len() == 1 {
             pure_pools += 1;
@@ -387,15 +445,12 @@ fn count_signature_per_pool_members(
     (pure_pools, seen_sigs.len())
 }
 
-unsafe fn measure_heldout_timing(
-    funcs: &BankAddressFunctions,
-    pools: &[BankPool],
-    tau: u64,
-    rounds: u64,
-) -> TimingCounts {
+/// Measures pairwise timing across held-out secondary members (`index 1`, falling back to `0`)
+/// and compares observed conflict/clean behavior against `funcs.bank_signature`.
+unsafe fn probe_conflict_timing(address_functions: &BankAddressFunctions, pools: &[BankPool],
+                                max_conflict_latency: u64, rounds: u64) -> TimingCounts {
     let mut counts = TimingCounts::default();
 
-    // Prefer secondary members (index 1) so pool anchors (index 0) stay held out
     let probes: Vec<&Address> = pools
         .iter()
         .filter_map(|p| p.members.get(1).or_else(|| p.members.first()))
@@ -405,16 +460,16 @@ unsafe fn measure_heldout_timing(
         for j in (i + 1)..probes.len() {
             let a = probes[i];
             let b = probes[j];
-            let lat = unsafe { measure_clean_pair(a.virtual_addr, b.virtual_addr, rounds) };
+            let latency = unsafe { measure_clean_pair(a.virtual_addr, b.virtual_addr, rounds) };
 
-            if funcs.bank_signature(a.physical_addr) == funcs.bank_signature(b.physical_addr) {
+            if address_functions.bank_signature(a.physical_addr) == address_functions.bank_signature(b.physical_addr) {
                 counts.same_sig_trials += 1;
-                if lat > tau {
+                if latency > max_conflict_latency {
                     counts.same_sig_conflict_hits += 1;
                 }
             } else {
                 counts.diff_sig_trials += 1;
-                if lat <= tau {
+                if latency <= max_conflict_latency {
                     counts.diff_sig_clean_hits += 1;
                 }
             }
