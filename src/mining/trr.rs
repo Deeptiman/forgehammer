@@ -1,5 +1,4 @@
 use std::time::{Duration, Instant};
-
 use crate::mining::bitflip::{BitFlip, BitFlipScanner};
 use crate::mining::hammer::{FencePolicy, Hammer};
 use crate::mining::row_mapper::{DecodedRow, RowMapper};

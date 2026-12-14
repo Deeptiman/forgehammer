@@ -160,7 +160,7 @@ unsafe fn seed_bank_anchors(
 unsafe fn populate_bank_pools(
     base_ptr: *const u8,
     slab_bytes: usize,
-    pools: &mut Vec<BankPool>,
+    pools: &mut [BankPool],
     tau: u64,
     rounds: u64,
     targets_per_bank: usize,

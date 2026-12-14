@@ -109,6 +109,7 @@ pub struct CliConfig {
     pub hammer_rounds: u64,
     pub time_limit: Option<Duration>,
     pub sides: usize,
+    pub target_bank: usize,
     pub hammer_mode: HammerMode,
     pub fence_policy: FencePolicy,
 }
@@ -135,6 +136,7 @@ impl CliConfig {
         let mut hammer_rounds: u64 = 1_000_000;
         let mut time_limit: Option<Duration> = None;
         let mut sides: usize = 8;
+        let mut target_bank: usize = 0;
         let mut hammer_mode = HammerMode::Uniform;
         let mut fence_policy = FencePolicy::Pair;
 
@@ -175,10 +177,10 @@ impl CliConfig {
                         .map_err(|_| format!("Invalid --rounds value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
-                "--targets-per-bank" if i + 1 < args.len() => {
+                "--addresses-per-bank" if i + 1 < args.len() => {
                     addresses_per_bank = args[i + 1]
                         .parse()
-                        .map_err(|_| format!("Invalid --targets-per-bank value: '{}'", args[i + 1]))?;
+                        .map_err(|_| format!("Invalid --addresses-per-bank value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
                 "--max-bit" if i + 1 < args.len() => {
@@ -214,6 +216,12 @@ impl CliConfig {
                     if sides < 2 {
                         return Err("--sides must be >= 2".into());
                     }
+                    i += 1;
+                }
+                "--target-bank" if i + 1 < args.len() => {
+                    target_bank = args[i + 1]
+                        .parse()
+                        .map_err(|_| format!("Invalid --target-bank value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
                 "--hammer-mode" if i + 1 < args.len() => {
@@ -256,7 +264,7 @@ impl CliConfig {
             return Err(format!("--rounds must be at least 10 (got {}).", drama_rounds));
         }
         if addresses_per_bank < 4 {
-            return Err(format!("--targets-per-bank must be at least 4 (got {}).", addresses_per_bank));
+            return Err(format!("--addresses-per-bank must be at least 4 (got {}).", addresses_per_bank));
         }
         if !(6..=63).contains(&max_address_bit) {
             return Err(format!("--max-bit must be between 6 and 63 (got {}).", max_address_bit));
@@ -277,6 +285,7 @@ impl CliConfig {
             hammer_rounds,
             time_limit,
             sides,
+            target_bank,
             hammer_mode,
             fence_policy,
         }))
@@ -342,7 +351,7 @@ impl CliConfig {
             "Physical Slab Size",
             "--buffer-size-mb",
             &slab_bit_span,
-            "[OK] Aligned (1..1024 MB)",
+            "[OK] Aligned (2..1024 MB)",
         ]);
         table.add_row([
             "Calibration Pairs",
@@ -358,7 +367,7 @@ impl CliConfig {
         ]);
         table.add_row([
             "Targets Per Bank Pool",
-            "--targets-per-bank",
+            "--addresses-per-bank",
             &format!("{} addresses", self.addresses_per_bank),
             "[OK] >= 4 targets",
         ]);
@@ -403,6 +412,12 @@ impl CliConfig {
         ]);
 
         table.add_row(["DIMM Sides", "--sides", &format!("{}", self.sides), "[OK] >= 2 sides"]);
+        table.add_row([
+            "Target Bank",
+            "--target-bank",
+            &format!("B{:02} (dec {})", self.target_bank, self.target_bank),
+            "[OK] Clamped to discovered banks",
+        ]);
         table.add_row(["Hammer Mode", "--hammer-mode", self.hammer_mode.as_str(), "[OK]"]);
         table.add_row(["Fence Policy", "--fence-policy", self.fence_policy.as_str(), "[OK]"]);
 
@@ -418,12 +433,13 @@ impl CliConfig {
                --buffer-size-mb <N>         Physical slab size in MB [2..1024, even] (default: 512)\n  \
                --samples <N>                Random calibration pairs for KDE [>= 64] (default: 512)\n  \
                --rounds <N>                 Alternating access rounds per pair [>= 10] (default: 100)\n  \
-               --targets-per-bank <N>       Addresses collected per bank pool [>= 4] (default: 32)\n  \
+               --addresses-per-bank <N>       Addresses collected per bank pool [>= 4] (default: 32)\n  \
                --max-bit <N>                Exclusive upper bit index for isolation [6..63] (default: 29)\n  \
                --row-spacing <N>            Distance between two aggressor rows (must be even)\n  \
                --hammer-rounds <N>          Activation rounds for the hammer kernel (default: 1000000)\n  \
                --time-limit <DUR>           Wall-clock hammer limit (e.g. 15m, 30m, 1h, 6h, or seconds)\n  \
                --sides <N>                  Number of aggressor sides (default: 8)\n  \
+               --target-bank <N>            Target DRAM bank index to hammer in Phase-4 (default: 0)\n  \
                --hammer-mode <MODE>         double | double-asm | uniform | frequency | sweep | all\n  \
                --fence-policy <POLICY>      none | pair | full  (default: pair)\n  \
                --verbosity, -v              Enable detailed pagemap & probe builder trace tables\n  \

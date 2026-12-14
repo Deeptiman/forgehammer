@@ -61,6 +61,8 @@ pub struct LayoutScore {
 }
 
 impl RasCasLayout {
+    /// # Safety
+    /// `buffer` and `anchor` must reference valid, mapped physical memory within the active slab.
     pub unsafe fn isolate(
         buffer: &HugePageBuffer,
         anchor: &Address,

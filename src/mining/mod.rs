@@ -8,4 +8,3 @@ pub mod hammer;
 pub mod ras_cas_layout;
 pub mod row_mapper;
 pub mod trr;
-pub mod verifier;

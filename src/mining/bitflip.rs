@@ -10,6 +10,7 @@ pub struct BitFlip {
 pub struct BitFlipScanner;
 
 impl BitFlipScanner {
+    /// # Safety
     /// Fill victim rows and ensure the data is in DRAM, not cache.
     ///
     /// When `verbose` is true, prints a short before/after hex dump of the first 64 bytes of
@@ -49,6 +50,7 @@ impl BitFlipScanner {
         }
     }
 
+    /// # Safety
     /// Scan for differences after a hammer.
     ///
     /// When `verbose` is true, prints a short dump of the first 64 bytes of each victim.

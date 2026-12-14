@@ -163,7 +163,7 @@ fn run() -> Result<(), String> {
 
     // Phase-4: TRR, Hammering
     let num_banks = 1usize << p3.address_functions.xor_masks.len().max(1);
-    let target_bank = 0usize.min(num_banks - 1);
+    let target_bank = cli.target_bank.min(num_banks - 1);
     let (rows_collected, flip_count, executed) =
         run_phase4(&cli, &buffer, &p3.layout, &p3.address_functions, target_bank);
 

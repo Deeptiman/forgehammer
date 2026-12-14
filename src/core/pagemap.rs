@@ -317,10 +317,10 @@ impl PageMapInspector {
         for chunk in chunks.iter() {
             let raw = u64::from_le_bytes(*chunk);
             let pfn = raw & config.pfn_mask;
-            if let Some(prev) = prev_pfn {
-                if pfn != prev + 1 {
-                    segments += 1;
-                }
+            if let Some(prev) = prev_pfn
+                && pfn != prev + 1
+            {
+                segments += 1;
             }
             prev_pfn = Some(pfn);
         }

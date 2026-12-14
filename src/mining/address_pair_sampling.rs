@@ -175,6 +175,7 @@ impl AddressPairSamplingEngine {
         (sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1])
     }
 
+    /// # Safety
     /// Raw sampling helper when callers already hold a base pointer and slab length.
     pub unsafe fn sample_raw_latencies(
         base_ptr: *const u8,
@@ -206,6 +207,7 @@ impl AddressPairSamplingEngine {
         latencies
     }
 
+    /// # Safety
     /// Phase-1 entry point: samples 64B cache-line pairs with resolved physical addresses
     /// and checks whether conflict hits fall within the 4%..=35% pass band.
     pub unsafe fn run_address_pair_sampling(

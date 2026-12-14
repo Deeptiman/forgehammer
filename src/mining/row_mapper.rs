@@ -146,10 +146,12 @@ impl RowMapper {
                         continue;
                     }
                     let n = n as u64;
-                    if row_set.contains(&n) && !agg_rows.contains(&n) && seen.insert(n) {
-                        if let Some(r) = bank_rows.iter().find(|r| r.coords.row == n) {
-                            victims.push(r.clone());
-                        }
+                    if row_set.contains(&n)
+                        && !agg_rows.contains(&n)
+                        && seen.insert(n)
+                        && let Some(r) = bank_rows.iter().find(|r| r.coords.row == n)
+                    {
+                        victims.push(r.clone());
                     }
                 }
             }

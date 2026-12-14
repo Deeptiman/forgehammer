@@ -3,20 +3,15 @@ use std::arch::x86_64::{_mm_clflushopt, _mm_mfence};
 use std::time::{Duration, Instant};
 
 /// Fence scheduling policy, following ZenHammer (USENIX Security 2024).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FencePolicy {
     /// No fences inside the pattern (SPnone). Highest rate on Zen 3.
     None,
     /// Fence only between different aggressor pairs (SPpair).
+    #[default]
     Pair,
     /// Fence after every access (SPfull). Strictest order, lowest rate.
     Full,
-}
-
-impl Default for FencePolicy {
-    fn default() -> Self {
-        Self::Pair
-    }
 }
 
 pub struct Hammer;
@@ -101,7 +96,7 @@ impl Hammer {
 
                 done += 1;
 
-                if done % log_every == 0 {
+                if done.is_multiple_of(log_every) {
                     last_log = Self::maybe_log_progress(start, last_log, done, log_interval, "double");
                 }
             }
@@ -150,7 +145,7 @@ impl Hammer {
                 );
                 done += 1;
 
-                if done % log_every == 0 {
+                if done.is_multiple_of(log_every) {
                     last_log = Self::maybe_log_progress(start, last_log, done, log_interval, "double-asm");
                 }
             }
@@ -201,7 +196,7 @@ impl Hammer {
                 }
                 done += 1;
 
-                if done % log_every == 0 {
+                if done.is_multiple_of(log_every) {
                     last_log = Self::maybe_log_progress(start, last_log, done, log_interval, &label);
                 }
             }
@@ -255,7 +250,7 @@ impl Hammer {
                 }
                 done += 1;
 
-                if done % log_every == 0 {
+                if done.is_multiple_of(log_every) {
                     last_log = Self::maybe_log_progress(start, last_log, done, log_interval, &label);
                 }
             }
