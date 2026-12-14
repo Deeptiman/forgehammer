@@ -2,7 +2,7 @@ use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode, Mem
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{AddressSample, AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES};
-use forgehammer::mining::bank_function::{print_recovered_bank_xor_masks, BankAddressFunctions, evaluate_recovered_address_functions, Phase3GateThresholds};
+use forgehammer::mining::bank_function::{print_recovered_bank_xor_masks, BankAddressFunctions};
 use forgehammer::mining::bank_mapper::BankMapper;
 use forgehammer::mining::bitflip::BitFlipScanner;
 use forgehammer::mining::hammer::{FencePolicy, Hammer};
@@ -17,6 +17,7 @@ use forgehammer::ui::gate::{
 };
 use std::time::{Duration, Instant};
 use forgehammer::core::kde::{KdeConfig, KdeElector, Phase2Verdict};
+use forgehammer::mining::bank_leakage_threshold::{verify_bank_leakage, BankLeakageThresholds};
 use forgehammer::mining::bank_pool::{BankPoolBuilder, BankPoolConfig};
 
 fn main() {
@@ -157,25 +158,25 @@ fn run() -> Result<(), String> {
 
     print_recovered_bank_xor_masks(&pool_report.pools, cli.targets_per_bank, &address_functions.xor_masks);
 
-    let gate = evaluate_recovered_address_functions(
+    let gate = verify_bank_leakage(
         &address_functions,
         &pool_report.pools,
         cli.targets_per_bank,
         tau,
         cli.drama_rounds,
         address_functions.xor_masks.len(),
-        Phase3GateThresholds::default(),
+        BankLeakageThresholds::default(),
     );
 
     println!(
-        "[PHASE-3 GATE] verdict={} pure_pools={} distinct_sigs={} same_sig={}/{} diff_sig={}/{}",
-        if gate.passed { "PASS" } else { "FAIL" },
-        gate.pure_kept_pools,
+        "[PHASE-3 GATE] verdict={} consistent_pools={} distinct_sigs={} same_sig={}/{} diff_sig={}/{}",
+        if gate.healthy { "PASS" } else { "FAIL" },
+        gate.consistent_pools,
         gate.distinct_signatures,
-        gate.same_sig_conflict_hits,
-        gate.same_sig_trials,
-        gate.diff_sig_clean_hits,
-        gate.diff_sig_trials,
+        gate.same_signature_conflict_hits,
+        gate.same_signature_trials,
+        gate.diff_signature_clean_hits,
+        gate.diff_signature_trials,
     );
 
     // let (raw_latencies, probe_records) = unsafe {

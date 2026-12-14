@@ -8,3 +8,4 @@ pub mod row_mapper;
 pub mod trr;
 pub mod verifier;
 pub mod bank_pool;
+pub mod bank_leakage_threshold;
