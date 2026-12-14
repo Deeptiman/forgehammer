@@ -1,13 +1,22 @@
 # forgehammer
+[![Crates.io](https://img.shields.io/crates/v/forgehammer)](https://crates.io/crates/forgehammer)
+[![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-informational.svg)]()
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 DRAM address reverse-engineering, bank XOR mask discovery, RAS/CAS layout isolation, and TRR/hammering research tool in Rust.
 
 `forgehammer` allocates memory slabs on Linux, checks physical pages via `/proc/self/pagemap`, infers bank address 
 functions and RAS/CAS bit layouts from access timing, maps rows in a bank, and runs configurable Target Row Refresh (TRR) 
-and does Rowhammer tests. 
+and does Rowhammer tests.
 
-The tool is designed by understanding the design of existing research tools such as:
-- Blacksmith (`https://github.com/comsec-group/blacksmith`) 
-- DARE / FlippyRAM (`https://github.com/iisys-sns/FlippyRAM/tree/main/ARHE/Tools/dare#dare-zenhammer`).
+## Research References
+
+- **Blacksmith** (`https://github.com/comsec-group/blacksmith`) — Non-uniform frequency-domain Rowhammer pattern fuzzing and TRR experimentation.
+- **DARE / FlippyRAM** (`https://github.com/iisys-sns/FlippyRAM/tree/main/ARHE/Tools/dare#dare-zenhammer`) — DRAM reverse engineering and hammering research tooling.
+- **Linux Kernel Documentation — Transparent Hugepage Support** (`https://docs.kernel.org/admin-guide/mm/transhuge.html`) — Kernel behavior, `khugepaged`, and hugepage allocation/splitting details.
+- **Linux Kernel Documentation — HugeTLB (`hugetlbpage.rst`)** (`https://www.kernel.org/doc/Documentation/vm/hugetlbpage.txt` / `https://docs.kernel.org/admin-guide/mm/hugetlbpage.html`) — Reserving and managing 2 MB / 1 GB hugepages.
+- **Linux Kernel Documentation — `pagemap`** (`https://docs.kernel.org/admin-guide/mm/pagemap.html`) — `/proc/self/pagemap` PFN layout and privilege requirements.
 
 ## Responsible Use & Disclaimer
 
