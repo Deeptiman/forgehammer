@@ -1,4 +1,4 @@
-use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode};
+use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode, MemoryType};
 use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
@@ -421,11 +421,15 @@ fn build_trr_config(
     let banks = 1usize << address_functions.xor_masks.len().max(1);
     let rows_per_bank = (total_rows_in_slab / banks).max(1);
     let lines_per_row = (row_size / 64).clamp(1, 64);
+    let hammer_round_scalar_per_gen = match cli.memory_type {
+        MemoryType::Ddr3 | MemoryType::Ddr4 => 1,
+        MemoryType::Ddr5 => 2, // DDR5 has shorter-refresh window, higher TRR cadence.
+    };
 
     let cfg = TrrConfig {
         sides: cli.sides.max(2),
         row_spacing: cli.row_spacing,
-        hammer_rounds: cli.hammer_rounds,
+        hammer_rounds: cli.hammer_rounds.saturating_mul(hammer_round_scalar_per_gen),
         time_limit: cli.time_limit,
         fill_byte: 0xAA,
         lines_per_row,
