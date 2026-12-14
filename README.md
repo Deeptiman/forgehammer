@@ -12,11 +12,11 @@ and does Rowhammer tests.
 
 ## Research References
 
-- **Blacksmith** (`https://github.com/comsec-group/blacksmith`) — Non-uniform frequency-domain Rowhammer pattern fuzzing and TRR experimentation.
-- **DARE / FlippyRAM** (`https://github.com/iisys-sns/FlippyRAM/tree/main/ARHE/Tools/dare#dare-zenhammer`) — DRAM reverse engineering and hammering research tooling.
-- **Linux Kernel Documentation — Transparent Hugepage Support** (`https://docs.kernel.org/admin-guide/mm/transhuge.html`) — Kernel behavior, `khugepaged`, and hugepage allocation/splitting details.
-- **Linux Kernel Documentation — HugeTLB (`hugetlbpage.rst`)** (`https://www.kernel.org/doc/Documentation/vm/hugetlbpage.txt` / `https://docs.kernel.org/admin-guide/mm/hugetlbpage.html`) — Reserving and managing 2 MB / 1 GB hugepages.
-- **Linux Kernel Documentation — `pagemap`** (`https://docs.kernel.org/admin-guide/mm/pagemap.html`) — `/proc/self/pagemap` PFN layout and privilege requirements.
+- [Blacksmith](https://github.com/comsec-group/blacksmith) — Non-uniform frequency-domain Rowhammer pattern fuzzing and TRR experimentation.
+- [DARE / FlippyRAM](https://github.com/iisys-sns/FlippyRAM/tree/main/ARHE/Tools/dare#dare-zenhammer) — DRAM reverse engineering and hammering research tooling.
+- [Linux Kernel Documentation — Transparent Hugepage Support](https://docs.kernel.org/admin-guide/mm/transhuge.html) — Kernel behavior, `khugepaged`, and hugepage allocation/splitting details.
+- [Linux Kernel Documentation — HugeTLB](https://www.kernel.org/doc/Documentation/vm/hugetlbpage.txt) — Reserving and managing 2 MB / 1 GB hugepages.
+- [Linux Kernel Documentation — `pagemap`](https://docs.kernel.org/admin-guide/mm/pagemap.html) — `/proc/self/pagemap` PFN layout and privilege requirements.
 
 ## Responsible Use & Disclaimer
 
