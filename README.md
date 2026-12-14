@@ -13,7 +13,7 @@ The tool is designed by understanding the design of existing research tools such
 
 **⚠️ CAUTION: This tool is intended strictly for authorized hardware research, memory architecture study**
 
-`forgehammer` is intended for educational, academic, and authorized hardware security research on systems and memory modules 
+`forgehammer` is developed for educational, academic, and authorized hardware security research on systems and memory modules 
 you own or have explicit permission to test. Do not run memory hammering on production, shared, or unauthorized systems, 
 as heavy memory stress can cause instability, crashes, or data corruption.
 
