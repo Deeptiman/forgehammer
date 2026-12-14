@@ -1,9 +1,13 @@
 [package]
 name = "forgehammer"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
-description = "Core memory profiler, constant-time auditor, and DRAM disturbance engine"
-license = "MIT or Apache-2.0"
+readme = "README.md"
+description = "Linux DRAM address-mapping, bank XOR discovery, RAS/CAS layout isolation, and TRR hammering tool"
+license = "MIT"
+repository = "https://github.com/Deeptiman/forgehammer"
+keywords = ["dram", "rowhammer", "memory", "security", "hardware"]
+categories = ["hardware-support", "command-line-utilities", "memory-management", "security"]
 
 [[bin]]
 name = "forgehammer"
