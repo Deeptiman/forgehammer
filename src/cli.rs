@@ -109,14 +109,12 @@ pub struct CliConfig {
     pub buffer_size_mb: usize,
     pub calibration_samples: usize,
     pub drama_rounds: u64,
-    pub targets_per_bank: usize,
+    pub addresses_per_bank: usize,
     pub max_address_bit: usize,
     pub row_spacing: u64,
     pub hammer_rounds: u64,
     pub time_limit: Option<Duration>,
     pub sides: usize,
-    pub preset_masks: bool,
-    pub do_hammer: bool,
     pub hammer_mode: HammerMode,
     pub fence_policy: FencePolicy,
 }
@@ -131,19 +129,18 @@ impl CliConfig {
         }
 
         let mut verbose = false;
-        let mut mode_str = String::new();
+        let mut mode_str = "1gb".to_string();
+        let mut mode_explicit = false;
         let mut memory_type = MemoryType::Ddr4;
         let mut buffer_size_mb: usize = 512;
         let mut calibration_samples: usize = 512;
         let mut drama_rounds: u64 = 100;
-        let mut targets_per_bank: usize = 32;
+        let mut addresses_per_bank: usize = 32;
         let mut max_address_bit: usize = 29;
         let mut row_spacing: u64 = 2;
         let mut hammer_rounds: u64 = 1_000_000;
         let mut time_limit: Option<Duration> = None;
         let mut sides: usize = 8;
-        let mut preset_masks = false;
-        let mut do_hammer = false;
         let mut hammer_mode = HammerMode::Uniform;
         let mut fence_policy = FencePolicy::Pair;
 
@@ -157,11 +154,9 @@ impl CliConfig {
                 "--verbosity" | "-v" => {
                     verbose = true;
                 }
-                "--hammer" => {
-                    do_hammer = true;
-                }
                 "--mode" if i + 1 < args.len() => {
                     mode_str = args[i + 1].to_ascii_lowercase();
+                    mode_explicit = true;
                     i += 1;
                 }
                 "--memory-type" if i + 1 < args.len() => {
@@ -186,11 +181,8 @@ impl CliConfig {
                         .map_err(|_| format!("Invalid --rounds value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
-                "--preset-masks" => {
-                    preset_masks = true;
-                }
                 "--targets-per-bank" if i + 1 < args.len() => {
-                    targets_per_bank = args[i + 1]
+                    addresses_per_bank = args[i + 1]
                         .parse()
                         .map_err(|_| format!("Invalid --targets-per-bank value: '{}'", args[i + 1]))?;
                     i += 1;
@@ -249,17 +241,16 @@ impl CliConfig {
         }
 
         let alloc_mode = match mode_str.as_str() {
-            "1gb" => AllocationMode::Explicit1GB,
-            "" => return Err("Missing required argument '--mode <1gb>'. Run with --help for usage.".into()),
-            other => return Err(format!("Unsupported --mode '{}'. Valid options: 1gb", other)),
+            "1gb" | "huge1gb" => AllocationMode::Explicit1GB,
+            "2mb" | "huge2mb" => AllocationMode::Explicit2MB,
+            "thp" | "opportunistic" => AllocationMode::ConservativeTHP,
+            other => {
+                return Err(format!(
+                    "Unsupported --mode '{}'. Valid options: 1gb, 2mb, thp",
+                    other
+                ));
+            }
         };
-
-        if preset_masks && memory_type != MemoryType::Ddr4 {
-            return Err(format!(
-                "--preset-masks is only valid with --memory-type ddr4 and AMD Ryzen 5600 CPU (got '{}')",
-                memory_type.as_str()
-            ));
-        }
 
         if buffer_size_mb == 0 || buffer_size_mb > 1024 || !buffer_size_mb.is_multiple_of(2) {
             return Err(format!(
@@ -273,8 +264,8 @@ impl CliConfig {
         if drama_rounds < 10 {
             return Err(format!("--rounds must be at least 10 (got {}).", drama_rounds));
         }
-        if targets_per_bank < 4 {
-            return Err(format!("--targets-per-bank must be at least 4 (got {}).", targets_per_bank));
+        if addresses_per_bank < 4 {
+            return Err(format!("--targets-per-bank must be at least 4 (got {}).", addresses_per_bank));
         }
         if !(6..=63).contains(&max_address_bit) {
             return Err(format!("--max-bit must be between 6 and 63 (got {}).", max_address_bit));
@@ -283,26 +274,23 @@ impl CliConfig {
         Ok(Some(Self {
             verbose,
             mode_str,
-            mode_explicit: true,
+            mode_explicit,
             alloc_mode,
             memory_type,
             buffer_size_mb,
             calibration_samples,
             drama_rounds,
-            targets_per_bank,
+            addresses_per_bank,
             max_address_bit,
             row_spacing,
             hammer_rounds,
             time_limit,
             sides,
-            preset_masks,
-            do_hammer,
             hammer_mode,
             fence_policy,
         }))
     }
 
-    /// Parse a duration string: "5s", "45s", "15m", "30m", "1h", "6h", "12h", or plain seconds.
     fn parse_duration(s: &str) -> Result<Duration, String> {
         let s = s.trim().to_ascii_lowercase();
         if let Some(num_str) = s.strip_suffix('s') {
@@ -337,9 +325,9 @@ impl CliConfig {
         };
 
         let mode_status = if self.mode_explicit {
-            "[OK] Explicit 1GB HugeTLB"
+            "[OK] Explicit"
         } else {
-            "[OK] Default (1GB HugeTLB)"
+            "[OK] Default"
         };
 
         let mut table = BoxTable::new(
@@ -380,7 +368,7 @@ impl CliConfig {
         table.add_row([
             "Targets Per Bank Pool",
             "--targets-per-bank",
-            &format!("{} addresses", self.targets_per_bank),
+            &format!("{} addresses", self.addresses_per_bank),
             "[OK] >= 4 targets",
         ]);
         table.add_row([
@@ -424,7 +412,6 @@ impl CliConfig {
         ]);
 
         table.add_row(["DIMM Sides", "--sides", &format!("{}", self.sides), "[OK] >= 2 sides"]);
-
         table.add_row(["Hammer Mode", "--hammer-mode", self.hammer_mode.as_str(), "[OK]"]);
         table.add_row(["Fence Policy", "--fence-policy", self.fence_policy.as_str(), "[OK]"]);
 
@@ -435,9 +422,9 @@ impl CliConfig {
         eprintln!(
             "Usage: forgehammer [OPTIONS]\n\n\
              Options:\n  \
-               --mode <1gb>                 Hugepage allocation mode (default: 1gb)\n  \
+               --mode <MODE>                Allocation mode: 1gb | 2mb | thp (default: 1gb)\n  \
                --memory-type <TYPE>         DRAM generation: ddr3 | ddr4 | ddr5 (default: ddr4)\n  \
-               --buffer-size-mb <N>         Physical slab size in MB [1..1024] (default: 512)\n  \
+               --buffer-size-mb <N>         Physical slab size in MB [2..1024, even] (default: 512)\n  \
                --samples <N>                Random calibration pairs for KDE [>= 64] (default: 512)\n  \
                --rounds <N>                 Alternating access rounds per pair [>= 10] (default: 100)\n  \
                --targets-per-bank <N>       Addresses collected per bank pool [>= 4] (default: 32)\n  \
@@ -448,8 +435,6 @@ impl CliConfig {
                --sides <N>                  Number of aggressor sides (default: 8)\n  \
                --hammer-mode <MODE>         double | double-asm | uniform | frequency | sweep | all\n  \
                --fence-policy <POLICY>      none | pair | full  (default: pair)\n  \
-               --preset-masks               Use example AMD DDR4 bank masks (requires --memory-type ddr4)\n  \
-               --hammer                     Enable hammering phase\n  \
                --verbosity, -v              Enable detailed pagemap & probe builder trace tables\n  \
                --help, -h                   Show this help"
         );

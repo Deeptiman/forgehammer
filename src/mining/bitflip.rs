@@ -12,8 +12,8 @@ pub struct BitFlipScanner;
 impl BitFlipScanner {
     /// Fill victim rows and ensure the data is in DRAM, not cache.
     ///
-    /// When `verbose` is true, prints a short before/after hex dump
-    /// of the first 64 bytes of each victim pointer.
+    /// When `verbose` is true, prints a short before/after hex dump of the first 64 bytes of
+    /// each victim pointer.
     pub unsafe fn fill_and_flush(victims: &[*mut u8], fill_byte: u8, bytes: usize, verbose: bool) {
         for (idx, &ptr) in victims.iter().enumerate() {
             if verbose {
@@ -51,8 +51,7 @@ impl BitFlipScanner {
 
     /// Scan for differences after a hammer.
     ///
-    /// When `verbose` is true, prints a short dump of the first 64 bytes
-    /// of each victim.
+    /// When `verbose` is true, prints a short dump of the first 64 bytes of each victim.
     pub unsafe fn scan(victims: &[*mut u8], fill_byte: u8, bytes: usize, verbose: bool) -> Vec<BitFlip> {
         unsafe { _mm_mfence() };
         let mut flips = Vec::new();

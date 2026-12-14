@@ -8,7 +8,7 @@ use crate::timer::measure_clean_pair;
 const CACHE_LINE_BYTES: usize = 64;
 const SEED_MAX_MISSES: usize = 512;
 const SEED_MAX_POOLS: usize = 64;
-const DEFAULT_TARGETS_PER_BANK: usize = 32;
+const DEFAULT_ADDRESSES_PER_BANK: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct BankPool {
@@ -19,7 +19,7 @@ pub struct BankPool {
 #[derive(Debug, Clone)]
 pub struct BankPoolConfig {
     pub drama_rounds: u64,
-    pub targets_per_bank: usize,
+    pub addresses_per_bank: usize,
     pub verbose: bool,
 }
 
@@ -27,7 +27,7 @@ impl Default for BankPoolConfig {
     fn default() -> Self {
         Self {
             drama_rounds: 100,
-            targets_per_bank: DEFAULT_TARGETS_PER_BANK,
+            addresses_per_bank: DEFAULT_ADDRESSES_PER_BANK,
             verbose: true,
         }
     }
@@ -51,7 +51,7 @@ impl BankPoolBuilder {
         verify_residency(base_vaddr)?;
 
         let base_ptr = base_vaddr as *const u8;
-        let targets_per_bank = config.targets_per_bank.max(2);
+        let targets_per_bank = config.addresses_per_bank.max(2);
 
         let mut pools = unsafe {
             seed_bank_anchors(

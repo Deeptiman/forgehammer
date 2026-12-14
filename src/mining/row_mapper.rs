@@ -179,7 +179,5 @@ impl RowMapper {
         }
         found
     }
-
-    // (keep the other select_* helpers you already have if you still use them)
 }
 

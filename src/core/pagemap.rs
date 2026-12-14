@@ -290,4 +290,45 @@ impl PageMapInspector {
 
         Ok((info.physical_addr, info.pfn))
     }
+
+    /// Checks whether all 4KB frames backing `huge_page_buffer` form a single
+    /// contiguous physical PFN run. Returns `(is_contiguous, contiguous_segments)`.
+    pub fn check_physical_contiguity(huge_page_buffer: &HugePageBuffer) -> Result<(bool, usize), String> {
+        let config = PageMapConfig::default();
+        let base_virt = huge_page_buffer.virtual_addr();
+        let size_bytes = huge_page_buffer.size();
+        let total_pages = size_bytes / config.page_size as usize;
+        if total_pages <= 1 {
+            return Ok((true, 1));
+        }
+
+        let mut pagemap_file =
+            File::open("/proc/self/pagemap").map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
+        let start_offset = (base_virt / config.page_size) * 8;
+        pagemap_file
+            .seek(SeekFrom::Start(start_offset))
+            .map_err(|e| format!("Failed to seek pagemap entry: {}", e))?;
+
+        let mut raw_entries = vec![0u8; total_pages * 8];
+        pagemap_file
+            .read_exact(&mut raw_entries)
+            .map_err(|e| format!("Failed to bulk-read pagemap entries: {}", e))?;
+
+        let mut segments = 1usize;
+        let mut prev_pfn: Option<u64> = None;
+
+        let (chunks, _) = raw_entries.as_chunks::<8>();
+        for chunk in chunks.iter() {
+            let raw = u64::from_le_bytes(*chunk);
+            let pfn = raw & config.pfn_mask;
+            if let Some(prev) = prev_pfn {
+                if pfn != prev + 1 {
+                    segments += 1;
+                }
+            }
+            prev_pfn = Some(pfn);
+        }
+
+        Ok((segments == 1, segments))
+    }
 }

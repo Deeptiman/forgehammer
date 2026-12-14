@@ -1,14 +1,8 @@
 use std::arch::asm;
-use std::arch::x86_64::{_mm_clflushopt, _mm_mfence, _rdtsc};
+use std::arch::x86_64::{_mm_clflushopt, _mm_mfence};
 use std::time::{Duration, Instant};
 
-
 /// Fence scheduling policy, following ZenHammer (USENIX Security 2024).
-///
-/// On Zen 3 a load after CLFLUSHOPT to the *same* line never hits the cache
-/// (Observation 4), so SPnone is safe for activation rate. Ordering between
-/// different aggressors still matters for some TRR schemes, which is why
-/// SPpair (fence only when switching pairs) is often the best compromise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FencePolicy {
     /// No fences inside the pattern (SPnone). Highest rate on Zen 3.
@@ -39,27 +33,26 @@ impl Hammer {
                 _mm_clflushopt(ptr);
             }
         }
-        //unsafe { _mm_mfence() };
     }
 
-    /// Print a progress line every `interval` if at least that much wall time has passed.
-    /// Returns the new last-print instant.
     #[inline]
-    fn maybe_log_progress(start: Instant, last_log: Instant, done: u64, interval: Duration, label: &str) -> Instant {
+    fn maybe_log_progress(
+        start: Instant,
+        last_log: Instant,
+        done: u64,
+        interval: Duration,
+        label: &str,
+    ) -> Instant {
         let now = Instant::now();
         if now.duration_since(last_log) >= interval {
-            let elapsed = now.duration_since(start);
-            let rate = if elapsed.as_secs_f64() > 0.0 {
-                done as f64 / elapsed.as_secs_f64()
+            let elapsed_secs = now.duration_since(start).as_secs_f64();
+            let rate = if elapsed_secs > 0.0 {
+                (done as f64 / elapsed_secs) / 1e6
             } else {
                 0.0
             };
             println!(
-                "[HAMMER] {:<18}  elapsed={:8.1}s  rounds={:>14}  rate={:>8.2} M/s",
-                label,
-                elapsed.as_secs_f64(),
-                done,
-                rate / 1e6
+                "[HAMMER] {label} | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s"
             );
             now
         } else {
@@ -67,62 +60,14 @@ impl Hammer {
         }
     }
 
-    /// Final summary line for any hammer mode.
     fn log_final(label: &str, start: Instant, done: u64) {
-        let elapsed = start.elapsed();
-        let rate = done as f64 / elapsed.as_secs_f64().max(1e-9);
+        let elapsed_secs = start.elapsed().as_secs_f64();
+        let rate = (done as f64 / elapsed_secs.max(1e-9)) / 1e6;
         println!(
-            "[HAMMER] {:<18}  done  elapsed={:8.1}s  rounds={:>14}  rate={:>8.2} M/s",
-            label,
-            elapsed.as_secs_f64(),
-            done,
-            rate / 1e6
+            "[HAMMER] {label} | done | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s"
         );
     }
 
-    pub unsafe fn hammer_pair_synced(
-        a: *mut u8,
-        b: *mut u8,
-        rounds: u64,
-        sync_spin: u64,
-        time_limit: Option<Duration>,
-    ) -> u64 {
-        unsafe {
-            let start = Instant::now();
-            let mut done = 0u64;
-            loop {
-                if let Some(limit) = time_limit {
-                    if start.elapsed() >= limit {
-                        break;
-                    }
-                } else if done >= rounds {
-                    break;
-                }
-                // pair activation
-                std::ptr::read_volatile(a);
-                std::ptr::read_volatile(b);
-                core::arch::x86_64::_mm_clflush(a);
-                core::arch::x86_64::_mm_clflush(b);
-                // short spin so the pair lands before the next REF
-                let mut s = sync_spin;
-                while s > 0 {
-                    core::arch::x86_64::_mm_pause();
-                    s -= 1;
-                }
-                done += 1;
-            }
-            done
-        }
-    }
-
-    /// Minimal double-sided hammer (exactly two aggressors).
-    ///
-    /// If `time_limit` is `Some`, runs until that wall-clock time elapses
-    /// (the `rounds` argument is ignored). Otherwise stops after `rounds`.
-    /// Returns the number of rounds actually performed.
-    ///
-    /// # Safety
-    /// Both pointers must be non-null, readable, and point to resident memory.
     /// Double-sided hammer with explicit fence policy.
     ///
     /// # Safety
@@ -152,7 +97,6 @@ impl Hammer {
                     break;
                 }
 
-                // scatter: load then immediately clflushopt (ZenHammer R2)
                 let _ = std::ptr::read_volatile(a);
                 _mm_clflushopt(a);
                 if policy == FencePolicy::Full {
@@ -176,6 +120,10 @@ impl Hammer {
         done
     }
 
+    /// Double-sided hammer using inline assembly (`mov` + `clflushopt`).
+    ///
+    /// # Safety
+    /// Both pointers must be non-null, readable, and point to resident memory.
     pub unsafe fn hammer_double_sided_asm(
         a: *const u8,
         b: *const u8,
@@ -213,7 +161,8 @@ impl Hammer {
                 done += 1;
 
                 if done % log_every == 0 {
-                    last_log = Self::maybe_log_progress(start, last_log, done, log_interval, "double-asm");
+                    last_log =
+                        Self::maybe_log_progress(start, last_log, done, log_interval, "double-asm");
                 }
             }
             asm!("mfence", options(nostack));
@@ -223,9 +172,6 @@ impl Hammer {
     }
 
     /// Uniform N-aggressor hammer (one activation of each per round).
-    ///
-    /// If `time_limit` is `Some`, runs until that wall-clock time elapses
-    /// (the `rounds` argument is ignored). Otherwise stops after `rounds`.
     ///
     /// # Safety
     /// All pointers must be valid and mapped.
@@ -260,12 +206,7 @@ impl Hammer {
                 for (i, &ptr) in addrs.iter().enumerate() {
                     let _ = std::ptr::read_volatile(ptr);
                     _mm_clflushopt(ptr);
-                    // Full: fence after every access.
-                    // Pair: fence after every two aggressors (treat consecutive pairs).
-                    // None: no fence inside the loop.
-                    if policy == FencePolicy::Full
-                        || (policy == FencePolicy::Pair && i % 2 == 1)
-                    {
+                    if policy == FencePolicy::Full || (policy == FencePolicy::Pair && i % 2 == 1) {
                         _mm_mfence();
                     }
                 }
@@ -281,9 +222,6 @@ impl Hammer {
     }
 
     /// Frequency-biased hammer. `pattern` is indices into `addrs`.
-    ///
-    /// If `time_limit` is `Some`, runs until that wall-clock time elapses
-    /// (the `repeats` argument is ignored). Otherwise stops after `repeats`.
     ///
     /// # Safety
     /// All pointers must be valid.
@@ -321,8 +259,7 @@ impl Hammer {
                         let ptr = addrs[idx];
                         let _ = std::ptr::read_volatile(ptr);
                         _mm_clflushopt(ptr);
-                        if policy == FencePolicy::Full
-                            || (policy == FencePolicy::Pair && i % 2 == 1)
+                        if policy == FencePolicy::Full || (policy == FencePolicy::Pair && i % 2 == 1)
                         {
                             _mm_mfence();
                         }
@@ -334,27 +271,9 @@ impl Hammer {
                     last_log = Self::maybe_log_progress(start, last_log, done, log_interval, &label);
                 }
             }
-            //_mm_mfence();
         }
         Self::log_final(&label, start, done);
         done
-    }
-
-    /// Rough estimate of activations that fit in one tREFI (~7.8 µs).
-    /// Prefer the more accurate counter in activation_counter.rs when available.
-    pub unsafe fn measure_acts_per_trefi(addr: *const u8) -> u64 {
-        let budget = 31_200u64; // ~7.8 µs at 4 GHz
-        let start = unsafe { _rdtsc() };
-        let mut acts = 0u64;
-        unsafe {
-            while _rdtsc().wrapping_sub(start) < budget {
-                let _ = std::ptr::read_volatile(addr);
-                _mm_clflushopt(addr);
-                acts += 1;
-            }
-            //_mm_mfence();
-        }
-        acts
     }
 
     /// Frequency-biased pattern: first half of the period hits aggressor 0,
@@ -371,24 +290,6 @@ impl Hammer {
                 1 + (slot % num_aggressors.saturating_sub(1).max(1))
             };
             pattern.push(idx.min(num_aggressors - 1));
-        }
-        pattern
-    }
-
-    /// Blacksmith-style hot/cold pattern.
-    /// Pair (0,1) is hot; the rest are cold.
-    pub fn build_bs_pattern(num_aggs: usize, base_period: usize) -> Vec<usize> {
-        if num_aggs < 2 || base_period == 0 {
-            return Vec::new();
-        }
-        let mut pattern = Vec::with_capacity(base_period);
-        for slot in 0..base_period {
-            let idx = if slot % 4 < 2 {
-                slot % 2
-            } else {
-                2 + (slot % num_aggs.saturating_sub(2).max(1))
-            };
-            pattern.push(idx.min(num_aggs - 1));
         }
         pattern
     }
