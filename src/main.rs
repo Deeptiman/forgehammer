@@ -1,5 +1,5 @@
 use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode};
-use forgehammer::core::kde::{KdeConfig, KdeElector, Phase2Verdict};
+use forgehammer::core::kde::{KdeConfig, KdeElector, KdeElectPhaseVerdict};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{
@@ -60,7 +60,6 @@ struct Phase3Result {
     address_functions: BankAddressFunctions,
     layout: RasCasLayout,
     layout_score: LayoutScore,
-    healthy: bool,
     coherent_pools: usize,
     distinct_signatures: usize,
     diff_clean_hits: usize,
@@ -269,7 +268,7 @@ fn run_phase2(
     );
 
     let status = match result.verdict {
-        Phase2Verdict::Failed => Status::Fail,
+        KdeElectPhaseVerdict::Failed => Status::Fail,
         _ => match result.verdict.as_str().trim().to_ascii_uppercase().as_str() {
             "PASS" | "PASSED" => Status::Pass,
             "WARN" | "WARNING" => Status::Warn,
@@ -408,7 +407,6 @@ fn run_phase3(
         address_functions,
         layout,
         layout_score,
-        healthy: gate.healthy,
         coherent_pools: gate.consistent_pools,
         distinct_signatures: gate.distinct_signatures,
         diff_clean_hits: gate.diff_signature_clean_hits,

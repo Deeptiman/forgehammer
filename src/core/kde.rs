@@ -25,13 +25,13 @@ impl Default for KdeConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase2Verdict {
+pub enum KdeElectPhaseVerdict {
     Passed,
     Warn,
     Failed,
 }
 
-impl Phase2Verdict {
+impl KdeElectPhaseVerdict {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Passed => "PASSED",
@@ -82,7 +82,7 @@ pub struct KdeElectionResult {
     pub total_ballots: usize,
     pub elected_candidates: usize,
     pub used_quantile_prior: bool,
-    pub verdict: Phase2Verdict,
+    pub verdict: KdeElectPhaseVerdict,
     pub verdict_reason: &'static str,
 }
 
@@ -248,7 +248,7 @@ impl KdeElector {
 
         let (verdict, verdict_reason) = if total_ballots == 0 || elected_candidates < 8 || ratio > 0.45 {
             (
-                Phase2Verdict::Failed,
+                KdeElectPhaseVerdict::Failed,
                 if elected_candidates < 8 {
                     "too few elected candidates"
                 } else {
@@ -260,7 +260,7 @@ impl KdeElector {
             || elected_candidates < min_elected
             || ratio > 0.35 {
             (
-                Phase2Verdict::Warn,
+                KdeElectPhaseVerdict::Warn,
                 if used_quantile_prior {
                     "density curve did not show two distinct peaks"
                 } else if mode_gap < self.config.min_regime_separation {
@@ -273,7 +273,7 @@ impl KdeElector {
             )
         } else {
             (
-                Phase2Verdict::Passed,
+                KdeElectPhaseVerdict::Passed,
                 "bimodal separation and candidate ratio healthy",
             )
         };
