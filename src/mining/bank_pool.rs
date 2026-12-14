@@ -1,9 +1,9 @@
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::{PageMapConfig, PageMapFrameInfo, PageMapInspector};
 use crate::mining::address_pair_sampling::Address;
+use crate::timer::measure_clean_pair;
 use crate::ui::box_printer::BoxPrinter;
 use rand::RngExt;
-use crate::timer::measure_clean_pair;
 
 const CACHE_LINE_BYTES: usize = 64;
 const SEED_MAX_MISSES: usize = 512;
@@ -41,11 +41,7 @@ pub struct BankPoolReport {
 pub struct BankPoolBuilder;
 
 impl BankPoolBuilder {
-    pub fn build_pools(
-        buffer: &HugePageBuffer,
-        tau: u64,
-        config: BankPoolConfig,
-    ) -> Result<BankPoolReport, String> {
+    pub fn build_pools(buffer: &HugePageBuffer, tau: u64, config: BankPoolConfig) -> Result<BankPoolReport, String> {
         let base_vaddr = buffer.virtual_addr();
         let size_bytes = buffer.size();
         verify_residency(base_vaddr)?;
@@ -53,15 +49,7 @@ impl BankPoolBuilder {
         let base_ptr = base_vaddr as *const u8;
         let targets_per_bank = config.addresses_per_bank.max(2);
 
-        let mut pools = unsafe {
-            seed_bank_anchors(
-                base_ptr,
-                size_bytes,
-                tau,
-                config.drama_rounds,
-                config.verbose,
-            )?
-        };
+        let mut pools = unsafe { seed_bank_anchors(base_ptr, size_bytes, tau, config.drama_rounds, config.verbose)? };
 
         unsafe {
             populate_bank_pools(
@@ -141,10 +129,8 @@ unsafe fn seed_bank_anchors(
             let m0 = p.members[0].virtual_addr;
             let m1 = p.members[1].virtual_addr;
             unsafe {
-                (measure_clean_pair(ptr_a, m0, rounds) > tau
-                    && measure_clean_pair(ptr_a, m1, rounds) > tau)
-                    || (measure_clean_pair(ptr_b, m0, rounds) > tau
-                    && measure_clean_pair(ptr_b, m1, rounds) > tau)
+                (measure_clean_pair(ptr_a, m0, rounds) > tau && measure_clean_pair(ptr_a, m1, rounds) > tau)
+                    || (measure_clean_pair(ptr_b, m0, rounds) > tau && measure_clean_pair(ptr_b, m1, rounds) > tau)
             }
         });
 

@@ -87,8 +87,8 @@ impl AddressPfnCache {
 
         let _ = PageMapInspector::virtual_to_physical(base_vaddr)?;
 
-        let mut file = File::open("/proc/self/pagemap")
-            .map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
+        let mut file =
+            File::open("/proc/self/pagemap").map_err(|e| format!("Failed to open /proc/self/pagemap: {}", e))?;
         let start_offset = (base_vaddr / pm_cfg.page_size) * 8;
         file.seek(SeekFrom::Start(start_offset))
             .map_err(|e| format!("Failed to seek /proc/self/pagemap: {}", e))?;
@@ -244,16 +244,11 @@ impl AddressPairSamplingEngine {
                 continue;
             }
 
-            let (Some(phys_a), Some(phys_b)) = (
-                pfn_cache.resolve_phys(off_a),
-                pfn_cache.resolve_phys(off_b),
-            ) else {
+            let (Some(phys_a), Some(phys_b)) = (pfn_cache.resolve_phys(off_a), pfn_cache.resolve_phys(off_b)) else {
                 continue;
             };
 
-            let latency_cycles = unsafe {
-                measure_clean_pair(base_ptr.add(off_a), base_ptr.add(off_b), config.rounds)
-            };
+            let latency_cycles = unsafe { measure_clean_pair(base_ptr.add(off_a), base_ptr.add(off_b), config.rounds) };
             let above_threshold = latency_cycles > config.threshold_cycles;
 
             let sample = AddressSample {
@@ -277,7 +272,8 @@ impl AddressPairSamplingEngine {
         let conflict_count = conflict_samples.len();
         let passed = Self::evaluate_pass(conflict_count, total_sampled, &config);
 
-        let report = AddressPairLatencyReport { // Missing field in `AddressPairLatencyReport` initializer: `pfn_cache` [E0063]
+        let report = AddressPairLatencyReport {
+            // Missing field in `AddressPairLatencyReport` initializer: `pfn_cache` [E0063]
             threshold_cycles: config.threshold_cycles,
             total_sampled,
             conflict_count,

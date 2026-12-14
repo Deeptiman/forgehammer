@@ -1,5 +1,5 @@
-use crate::core::pagemap::PageMapInspector;
 use crate::HugePageBuffer;
+use crate::core::pagemap::PageMapInspector;
 use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_pool::BankPool;
 use crate::ui::box_printer::BoxPrinter;
@@ -47,14 +47,19 @@ impl BankAddressFunctions {
         Self { xor_masks }
     }
 
-    pub fn get_bank_pools(buffer: &HugePageBuffer, address_functions: &BankAddressFunctions,
-                          stride_bytes: usize, max_per_bucket: usize) -> Result<Vec<BankSignatureMap>, String> {
+    pub fn get_bank_pools(
+        buffer: &HugePageBuffer,
+        address_functions: &BankAddressFunctions,
+        stride_bytes: usize,
+        max_per_bucket: usize,
+    ) -> Result<Vec<BankSignatureMap>, String> {
         let num_banks = 1usize << address_functions.xor_masks.len();
         let mut buckets: Vec<BankSignatureMap> = (0..num_banks)
             .map(|sig| BankSignatureMap {
                 signature: sig,
                 addresses: Vec::with_capacity(max_per_bucket),
-            }).collect();
+            })
+            .collect();
 
         let base_vaddr = buffer.virtual_addr();
         let base_ptr = base_vaddr as *const u8;
@@ -126,11 +131,7 @@ fn compute_pool_independent_basis_row_count(pool: &BankPool, min_column_bit: usi
 ///
 /// Pools with `rank > clean_rank` contain extra independent bit patterns (typically from
 /// a cross-bank outlier member sneaking in during timing clustering) and are dropped.
-fn collect_clean_bank_deltas(
-    pools: &[BankPool],
-    min_column_bit: usize,
-    max_column_bit: usize,
-) -> Vec<u64> {
+fn collect_clean_bank_deltas(pools: &[BankPool], min_column_bit: usize, max_column_bit: usize) -> Vec<u64> {
     let mut xor_diff_sets: Vec<(usize, usize, Vec<u64>)> = Vec::new();
 
     for pool in pools {
@@ -153,7 +154,11 @@ fn collect_clean_bank_deltas(
         xor_diff_sets.push((pool.bank_id, basis_rows_count, pool_xor_diffs));
     }
 
-    let Some(max_independent_basis_rows) = xor_diff_sets.iter().map(|(_, basis_rows_count, _)| *basis_rows_count).min() else {
+    let Some(max_independent_basis_rows) = xor_diff_sets
+        .iter()
+        .map(|(_, basis_rows_count, _)| *basis_rows_count)
+        .min()
+    else {
         return Vec::new();
     };
 
@@ -178,11 +183,7 @@ fn collect_clean_bank_deltas(
 /// Iterates bit columns from `min_column_bit` to `max_column_bit`, promoting the first remaining
 /// row with a `1` at `column_bit` into `basis` and XOR-eliminating that bit from both remaining
 /// candidate rows and already-placed basis rows.
-fn apply_rref(
-    mut rows: Vec<u64>,
-    min_column_bit: usize,
-    max_column_bit: usize,
-) -> Vec<BasisRow> {
+fn apply_rref(mut rows: Vec<u64>, min_column_bit: usize, max_column_bit: usize) -> Vec<BasisRow> {
     let mut basis: Vec<BasisRow> = Vec::new();
 
     for column_bit in min_column_bit..=max_column_bit {
@@ -222,7 +223,11 @@ fn apply_rref(
 ///
 /// Each free column `c` combines `1 << c` with `1 << row.pivot_bit` for every basis row that
 /// has a `1` in column `c`, producing a parity mask over coupled address bits.
-fn extract_masks_with_multiple_address_bits(basis: &[BasisRow], min_column_bit: usize, max_column_bit: usize) -> Vec<u64> {
+fn extract_masks_with_multiple_address_bits(
+    basis: &[BasisRow],
+    min_column_bit: usize,
+    max_column_bit: usize,
+) -> Vec<u64> {
     let mut column_masks = Vec::new();
 
     for column_bit in min_column_bit..=max_column_bit {
@@ -295,13 +300,7 @@ fn print_rref_matrix(basis: &[BasisRow], min_col_bit: usize, max_col_bit: usize)
     for (idx, row) in basis.iter().enumerate() {
         let bit_cells: String = (min_col_bit..=max_col_bit)
             .rev()
-            .map(|b| {
-                if (row.row_bits & (1u64 << b)) != 0 {
-                    " 1"
-                } else {
-                    " ·"
-                }
-            })
+            .map(|b| if (row.row_bits & (1u64 << b)) != 0 { " 1" } else { " ·" })
             .collect::<Vec<_>>()
             .join(" ");
 
@@ -347,16 +346,16 @@ pub fn print_recovered_bank_xor_masks(pools: &[BankPool], targets_per_bank: usiz
 
     for (i, &mask) in xor_masks.iter().enumerate() {
         let bits: Vec<u32> = (0..64).filter(|&b| ((mask >> b) & 1) == 1).collect();
-        ui.row(
-            &format!(" Bank/Rank Mask [{i}]"),
-            &format!("{:#010x} (bits {:?})", mask, bits),
-        );
+        ui.row(&format!(" Bank/Rank Mask [{i}]"), &format!("{:#010x} (bits {:?})", mask, bits));
     }
     ui.footer();
 }
 
-pub fn print_bank_pools(pools: &[BankSignatureMap], address_functions: &BankAddressFunctions,
-                        max_address_per_pool: usize) {
+pub fn print_bank_pools(
+    pools: &[BankSignatureMap],
+    address_functions: &BankAddressFunctions,
+    max_address_per_pool: usize,
+) {
     let sig_bits = address_functions.xor_masks.len().max(1);
     let mut table = BoxTable::new(
         "BANK POOL PARTITIONED BY UNIQUE SIGNATURE",
@@ -376,8 +375,7 @@ pub fn print_bank_pools(pools: &[BankSignatureMap], address_functions: &BankAddr
         let count = pool.addresses.len();
         let sig_bin = format!("0b{:0width$b}", pool.signature, width = sig_bits);
 
-        let (first_virtual, first_physical, offset_span) = 
-            match (pool.addresses.first(), pool.addresses.last()) {
+        let (first_virtual, first_physical, offset_span) = match (pool.addresses.first(), pool.addresses.last()) {
             (Some(first), Some(last)) => (
                 format!("{:#016x}", first.virtual_addr as usize),
                 format!("{:#018x}", first.physical_addr),

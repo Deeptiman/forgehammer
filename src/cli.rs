@@ -16,10 +16,7 @@ impl MemoryType {
             "ddr3" => Ok(Self::Ddr3),
             "ddr4" => Ok(Self::Ddr4),
             "ddr5" => Ok(Self::Ddr5),
-            other => Err(format!(
-                "Unknown --memory-type '{}'. Valid: ddr3, ddr4, ddr5",
-                other
-            )),
+            other => Err(format!("Unknown --memory-type '{}'. Valid: ddr3, ddr4, ddr5", other)),
         }
     }
 
@@ -83,10 +80,7 @@ impl FencePolicy {
             "none" | "spnone" | "no" => Ok(Self::None),
             "pair" | "sppair" => Ok(Self::Pair),
             "full" | "spfull" => Ok(Self::Full),
-            other => Err(format!(
-                "Unknown --fence-policy '{}'. Valid: none, pair, full",
-                other
-            )),
+            other => Err(format!("Unknown --fence-policy '{}'. Valid: none, pair, full", other)),
         }
     }
 
@@ -245,10 +239,7 @@ impl CliConfig {
             "2mb" | "huge2mb" => AllocationMode::Explicit2MB,
             "thp" | "opportunistic" => AllocationMode::ConservativeTHP,
             other => {
-                return Err(format!(
-                    "Unsupported --mode '{}'. Valid options: 1gb, 2mb, thp",
-                    other
-                ));
+                return Err(format!("Unsupported --mode '{}'. Valid options: 1gb, 2mb, thp", other));
             }
         };
 

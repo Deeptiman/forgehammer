@@ -1,15 +1,12 @@
 use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode};
-use forgehammer::core::kde::{KdeConfig, KdeElector, KdeElectPhaseVerdict};
+use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{
-    AddressPairSamplingConfig, AddressPairSamplingEngine, AddressPairLatencyReport,
-    DEFAULT_PHASE1_THRESHOLD_CYCLES,
+    AddressPairLatencyReport, AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES,
 };
-use forgehammer::mining::bank_function::{
-    print_bank_pools, print_recovered_bank_xor_masks, BankAddressFunctions,
-};
-use forgehammer::mining::bank_leakage_threshold::{verify_bank_leakage, BankLeakageThresholds};
+use forgehammer::mining::bank_function::{BankAddressFunctions, print_bank_pools, print_recovered_bank_xor_masks};
+use forgehammer::mining::bank_leakage_threshold::{BankLeakageThresholds, verify_bank_leakage};
 use forgehammer::mining::bank_pool::{BankPoolBuilder, BankPoolConfig, BankPoolReport};
 use forgehammer::mining::hammer::FencePolicy;
 use forgehammer::mining::ras_cas_layout::{LayoutScore, RasCasLayout};
@@ -156,10 +153,7 @@ fn run() -> Result<(), String> {
         ),
         secondary: format!(
             "RAS b{}..b{} | diff={}/{}",
-            p3.layout_score.ras_start_bit,
-            p3.layout_score.ras_end_bit,
-            p3.diff_clean_hits,
-            p3.diff_trials,
+            p3.layout_score.ras_start_bit, p3.layout_score.ras_end_bit, p3.diff_clean_hits, p3.diff_trials,
         ),
     });
     if p3_status.is_fail() {
@@ -201,10 +195,7 @@ fn run_phase1(
     buffer: &HugePageBuffer,
 ) -> Result<(AddressPairLatencyReport, usize, usize, Status), String> {
     if cli.calibration_samples < 64 {
-        return Err(format!(
-            "--samples must be at least 64 (got {}).",
-            cli.calibration_samples
-        ));
+        return Err(format!("--samples must be at least 64 (got {}).", cli.calibration_samples));
     }
     if !cli.calibration_samples.is_power_of_two() {
         return Err(format!(
@@ -216,8 +207,7 @@ fn run_phase1(
     let min_required = (((cli.calibration_samples as f64) * 0.04).ceil() as usize)
         .max(16)
         .min(cli.calibration_samples);
-    let max_allowed = (((cli.calibration_samples as f64) * 0.35).floor() as usize)
-        .max(min_required);
+    let max_allowed = (((cli.calibration_samples as f64) * 0.35).floor() as usize).max(min_required);
 
     let cfg = AddressPairSamplingConfig {
         sample_pairs: cli.calibration_samples,
@@ -249,23 +239,14 @@ fn run_phase1(
     Ok((report, min_required, max_allowed, status))
 }
 
-fn run_phase2(
-    cli: &CliConfig,
-    phase1: &AddressPairLatencyReport,
-) -> Result<(Status, usize, usize, u64, u64), String> {
+fn run_phase2(cli: &CliConfig, phase1: &AddressPairLatencyReport) -> Result<(Status, usize, usize, u64, u64), String> {
     let elector = KdeElector::new(KdeConfig::default());
     let result = elector.run_candidate_election(&phase1.raw_latencies);
 
     KdeElector::print_kde_telemetry_with_samples(&phase1.raw_latencies, &result);
 
-    let elected_samples =
-        KdeElector::collect_elected_samples(&phase1.samples, result.election_cutoff);
-    KdeElector::print_elected_samples(
-        &elected_samples,
-        result.election_cutoff,
-        phase1.total_sampled,
-        cli.verbose,
-    );
+    let elected_samples = KdeElector::collect_elected_samples(&phase1.samples, result.election_cutoff);
+    KdeElector::print_elected_samples(&elected_samples, result.election_cutoff, phase1.total_sampled, cli.verbose);
 
     let status = match result.verdict {
         KdeElectPhaseVerdict::Failed => Status::Fail,
@@ -301,8 +282,7 @@ fn run_phase2(
         .filter(|&lat| lat > 0)
         .min()
         .ok_or_else(|| {
-            "Cannot determine conflict threshold tau: elected_samples has no positive latencies"
-                .to_string()
+            "Cannot determine conflict threshold tau: elected_samples has no positive latencies".to_string()
         })?;
 
     Ok((
@@ -314,11 +294,7 @@ fn run_phase2(
     ))
 }
 
-fn run_phase3(
-    cli: &CliConfig,
-    buffer: &HugePageBuffer,
-    tau: u64,
-) -> Result<(Phase3Result, Status), String> {
+fn run_phase3(cli: &CliConfig, buffer: &HugePageBuffer, tau: u64) -> Result<(Phase3Result, Status), String> {
     let pool_cfg = BankPoolConfig {
         drama_rounds: cli.drama_rounds,
         addresses_per_bank: cli.addresses_per_bank,
@@ -337,20 +313,10 @@ fn run_phase3(
         return Err("Phase-3 Step-2 failed: no bank pools reached target size".to_string());
     }
 
-    let address_functions =
-        BankAddressFunctions::decode_from_pools(&pool_report.pools, cli.max_address_bit);
-    print_recovered_bank_xor_masks(
-        &pool_report.pools,
-        cli.addresses_per_bank,
-        &address_functions.xor_masks,
-    );
+    let address_functions = BankAddressFunctions::decode_from_pools(&pool_report.pools, cli.max_address_bit);
+    print_recovered_bank_xor_masks(&pool_report.pools, cli.addresses_per_bank, &address_functions.xor_masks);
 
-    let pools = BankAddressFunctions::get_bank_pools(
-        buffer,
-        &address_functions,
-        64,
-        cli.addresses_per_bank,
-    )?;
+    let pools = BankAddressFunctions::get_bank_pools(buffer, &address_functions, 64, cli.addresses_per_bank)?;
     print_bank_pools(&pools, &address_functions, cli.addresses_per_bank);
 
     let anchor = &pools[0].addresses[0];
@@ -416,18 +382,11 @@ fn run_phase3(
     Ok((p3, status))
 }
 
-fn print_layout_and_sample(
-    layout: &RasCasLayout,
-    address_functions: &BankAddressFunctions,
-    sample_phys_addr: u64,
-) {
+fn print_layout_and_sample(layout: &RasCasLayout, address_functions: &BankAddressFunctions, sample_phys_addr: u64) {
     let coords = layout.decode(sample_phys_addr, address_functions);
     let summary_ui = BoxPrinter::new(89);
     summary_ui.header("DRAM BANK MASKS AND SAMPLE ADDRESS DECODER");
-    summary_ui.row(
-        "Bank XOR Masks",
-        &format!("{}", address_functions.xor_masks.len()),
-    );
+    summary_ui.row("Bank XOR Masks", &format!("{}", address_functions.xor_masks.len()));
     let ras_end = if layout.row_mask != 0 {
         63 - layout.row_mask.leading_zeros()
     } else {
@@ -440,19 +399,13 @@ fn print_layout_and_sample(
         &format!("{:#010x} (bits {}..{})", layout.row_mask, layout.row_shift, ras_end),
     );
     summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
-    summary_ui.row(
-        "CAS (Col) Mask",
-        &format!("{:#010x} (bits 6..{})", layout.column_mask, cas_end),
-    );
+    summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..{})", layout.column_mask, cas_end));
     summary_ui.divider();
     summary_ui.row("Sample Phys Address", &format!("0x{:012x}", sample_phys_addr));
     summary_ui.row("  |- Bank ID", &format!("B{:02} (dec {})", coords.bank, coords.bank));
     summary_ui.row("  |- RAS Row", &format!("{:#06x} (row {})", coords.row, coords.row));
     summary_ui.row("  |- CAS Column", &format!("{:#05x} (col {})", coords.column, coords.column));
-    summary_ui.row(
-        "  |- Cache-Line Offset",
-        &format!("{} / 64 B (bits 0..5)", coords.byte_offset),
-    );
+    summary_ui.row("  |- Cache-Line Offset", &format!("{} / 64 B (bits 0..5)", coords.byte_offset));
     summary_ui.footer();
 }
 
@@ -496,34 +449,19 @@ fn run_phase4(
     address_functions: &BankAddressFunctions,
     target_bank: usize,
 ) -> (usize, usize, bool) {
-    let (cfg, rows_per_bank) = build_trr_config(
-        cli,
-        layout,
-        address_functions,
-        buffer.size(),
-        target_bank,
-    );
+    let (cfg, rows_per_bank) = build_trr_config(cli, layout, address_functions, buffer.size(), target_bank);
 
-    let bank_rows: Vec<DecodedRow> = match RowMapper::collect_bank_rows(
-        buffer,
-        layout,
-        address_functions,
-        target_bank,
-        rows_per_bank,
-    ) {
-        Ok(rows) => {
-            println!(
-                "[+] Bank B{:02}: collected {} distinct rows",
-                target_bank,
-                rows.len()
-            );
-            rows
-        }
-        Err(err) => {
-            eprintln!("[WARN] Row mapping failed: {}", err);
-            return (0, 0, false);
-        }
-    };
+    let bank_rows: Vec<DecodedRow> =
+        match RowMapper::collect_bank_rows(buffer, layout, address_functions, target_bank, rows_per_bank) {
+            Ok(rows) => {
+                println!("[+] Bank B{:02}: collected {} distinct rows", target_bank, rows.len());
+                rows
+            }
+            Err(err) => {
+                eprintln!("[WARN] Row mapping failed: {}", err);
+                return (0, 0, false);
+            }
+        };
 
     if bank_rows.is_empty() {
         eprintln!(
@@ -545,18 +483,16 @@ fn run_phase4(
                 0
             }
         },
-        HammerMode::DoubleSidedAsm => {
-            match TargetRowRefresh::run_double_sided_asm(&bank_rows, &cfg) {
-                Ok(report) => {
-                    TargetRowRefresh::print_report(&report, "DOUBLE-SIDED ASM HAMMER RESULT");
-                    report.flips.len()
-                }
-                Err(err) => {
-                    eprintln!("[TRR] double-sided-asm failed: {}", err);
-                    0
-                }
+        HammerMode::DoubleSidedAsm => match TargetRowRefresh::run_double_sided_asm(&bank_rows, &cfg) {
+            Ok(report) => {
+                TargetRowRefresh::print_report(&report, "DOUBLE-SIDED ASM HAMMER RESULT");
+                report.flips.len()
             }
-        }
+            Err(err) => {
+                eprintln!("[TRR] double-sided-asm failed: {}", err);
+                0
+            }
+        },
         HammerMode::Uniform => match TargetRowRefresh::run_uniform(&bank_rows, &cfg) {
             Ok(report) => {
                 TargetRowRefresh::print_report(&report, "MULTI-SIDED HAMMER RESULT");
@@ -595,11 +531,7 @@ fn run_phase4(
         HammerMode::All => match TargetRowRefresh::run_all(&bank_rows, &cfg, true) {
             Ok(reports) => {
                 let total: usize = reports.iter().map(|r| r.flips.len()).sum();
-                println!(
-                    "[ALL] Finished {} techniques | total flips = {}",
-                    reports.len(),
-                    total
-                );
+                println!("[ALL] Finished {} techniques | total flips = {}", reports.len(), total);
                 total
             }
             Err(err) => {

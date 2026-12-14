@@ -1,7 +1,7 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
 use crate::core::memory::HugePageBuffer;
 use crate::ui::box_table::BoxTable;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -118,11 +118,7 @@ impl PageMapInspector {
     }
 
     fn mock_raw_entry(page_index: u64) -> Option<u64> {
-        MOCK_PAGEMAP.with(|cell| {
-            cell.borrow()
-                .as_ref()
-                .and_then(|map| map.get(&page_index).copied())
-        })
+        MOCK_PAGEMAP.with(|cell| cell.borrow().as_ref().and_then(|map| map.get(&page_index).copied()))
     }
     pub fn read_raw_entry(vaddr: u64, config: &PageMapConfig) -> Result<u64, String> {
         let page_index = vaddr / config.page_size;

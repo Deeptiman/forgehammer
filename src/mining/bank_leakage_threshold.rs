@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
 use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_function::BankAddressFunctions;
 use crate::mining::bank_pool::BankPool;
 use crate::timer::measure_clean_pair;
+use std::collections::BTreeSet;
 
 /// Thresholds for verifying that recovered bank XOR functions isolate banks
 /// cleanly with healthy conflict/non-conflict timing rates.
@@ -61,9 +61,7 @@ pub fn verify_bank_leakage(
     let (consistent_pool_counts, distinct_signatures) =
         count_consistent_pools_and_signatures(address_functions, pools, min_members);
 
-    let timing = unsafe {
-        probe_conflict_timing(address_functions, pools, max_conflict_latency, rounds)
-    };
+    let timing = unsafe { probe_conflict_timing(address_functions, pools, max_conflict_latency, rounds) };
 
     let same_ratio = pass_ratio(timing.same_signature_conflict_hits, timing.same_signature_trials);
     let diff_ratio = pass_ratio(timing.diff_signature_clean_hits, timing.diff_signature_trials);
@@ -158,9 +156,7 @@ unsafe fn probe_conflict_timing(
             let b = probes[j];
             let latency = unsafe { measure_clean_pair(a.virtual_addr, b.virtual_addr, rounds) };
 
-            if address_functions.bank_signature(a.physical_addr)
-                == address_functions.bank_signature(b.physical_addr)
-            {
+            if address_functions.bank_signature(a.physical_addr) == address_functions.bank_signature(b.physical_addr) {
                 counts.same_signature_trials += 1;
                 if latency > max_conflict_latency {
                     counts.same_signature_conflict_hits += 1;
@@ -180,9 +176,5 @@ unsafe fn probe_conflict_timing(
 /// Computes `hits / trials` safely without producing `NaN` when `trials == 0`.
 #[inline]
 fn pass_ratio(hits: usize, trials: usize) -> f64 {
-    if trials == 0 {
-        1.0
-    } else {
-        hits as f64 / trials as f64
-    }
+    if trials == 0 { 1.0 } else { hits as f64 / trials as f64 }
 }

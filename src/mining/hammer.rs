@@ -36,13 +36,7 @@ impl Hammer {
     }
 
     #[inline]
-    fn maybe_log_progress(
-        start: Instant,
-        last_log: Instant,
-        done: u64,
-        interval: Duration,
-        label: &str,
-    ) -> Instant {
+    fn maybe_log_progress(start: Instant, last_log: Instant, done: u64, interval: Duration, label: &str) -> Instant {
         let now = Instant::now();
         if now.duration_since(last_log) >= interval {
             let elapsed_secs = now.duration_since(start).as_secs_f64();
@@ -51,9 +45,7 @@ impl Hammer {
             } else {
                 0.0
             };
-            println!(
-                "[HAMMER] {label} | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s"
-            );
+            println!("[HAMMER] {label} | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s");
             now
         } else {
             last_log
@@ -63,9 +55,7 @@ impl Hammer {
     fn log_final(label: &str, start: Instant, done: u64) {
         let elapsed_secs = start.elapsed().as_secs_f64();
         let rate = (done as f64 / elapsed_secs.max(1e-9)) / 1e6;
-        println!(
-            "[HAMMER] {label} | done | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s"
-        );
+        println!("[HAMMER] {label} | done | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s");
     }
 
     /// Double-sided hammer with explicit fence policy.
@@ -161,8 +151,7 @@ impl Hammer {
                 done += 1;
 
                 if done % log_every == 0 {
-                    last_log =
-                        Self::maybe_log_progress(start, last_log, done, log_interval, "double-asm");
+                    last_log = Self::maybe_log_progress(start, last_log, done, log_interval, "double-asm");
                 }
             }
             asm!("mfence", options(nostack));
@@ -259,8 +248,7 @@ impl Hammer {
                         let ptr = addrs[idx];
                         let _ = std::ptr::read_volatile(ptr);
                         _mm_clflushopt(ptr);
-                        if policy == FencePolicy::Full || (policy == FencePolicy::Pair && i % 2 == 1)
-                        {
+                        if policy == FencePolicy::Full || (policy == FencePolicy::Pair && i % 2 == 1) {
                             _mm_mfence();
                         }
                     }

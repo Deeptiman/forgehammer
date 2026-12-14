@@ -20,11 +20,7 @@ fn median_u64(samples: &[u64]) -> u64 {
 /// and point to resident mapped memory supporting `read_volatile`, `_mm_clflushopt`,
 /// `_mm_sfence`, and `_mm_lfence` without faulting.
 #[inline]
-pub unsafe fn measure_alternating_latency(
-    ptr_a: *const u8,
-    ptr_b: *const u8,
-    rounds: u64,
-) -> u64 {
+pub unsafe fn measure_alternating_latency(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> u64 {
     if rounds == 0 {
         return 0;
     }
@@ -56,11 +52,7 @@ pub unsafe fn measure_alternating_latency(
 /// # Safety
 /// Same pointer and memory residency requirements as [`measure_alternating_latency`].
 #[inline]
-pub unsafe fn measure_clean_pair_samples<const N: usize>(
-    ptr_a: *const u8,
-    ptr_b: *const u8,
-    rounds: u64,
-) -> [u64; N] {
+pub unsafe fn measure_clean_pair_samples<const N: usize>(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> [u64; N] {
     let mut samples = [0u64; N];
     for slot in &mut samples {
         *slot = unsafe { measure_alternating_latency(ptr_a, ptr_b, rounds) };
@@ -83,12 +75,7 @@ pub unsafe fn measure_clean_pair(ptr_a: *const u8, ptr_b: *const u8, rounds: u64
 ///
 /// # Safety
 /// Same pointer and memory residency requirements as [`measure_alternating_latency`].
-pub unsafe fn is_row_conflict(
-    anchor_ptr: *const u8,
-    target_ptr: *const u8,
-    tau: u64,
-    rounds: u64,
-) -> bool {
+pub unsafe fn is_row_conflict(anchor_ptr: *const u8, target_ptr: *const u8, tau: u64, rounds: u64) -> bool {
     let samples = unsafe { measure_clean_pair_samples::<5>(anchor_ptr, target_ptr, rounds) };
     median_u64(&samples) > tau
 }

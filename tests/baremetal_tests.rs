@@ -1,11 +1,11 @@
-use forgehammer::core::kde::{KdeConfig, KdeElector, KdeElectPhaseVerdict};
+use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{
     AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES,
 };
 use forgehammer::mining::bank_function::BankAddressFunctions;
-use forgehammer::mining::bank_leakage_threshold::{verify_bank_leakage, BankLeakageThresholds};
+use forgehammer::mining::bank_leakage_threshold::{BankLeakageThresholds, verify_bank_leakage};
 use forgehammer::mining::bank_pool::{BankPoolBuilder, BankPoolConfig};
 use forgehammer::mining::ras_cas_layout::RasCasLayout;
 use forgehammer::mining::row_mapper::RowMapper;
@@ -45,8 +45,7 @@ fn test_baremetal_pipeline_execution() -> Result<(), String> {
         kde_res.verdict_reason
     );
 
-    let elected_samples =
-        KdeElector::collect_elected_samples(&phase1.samples, kde_res.election_cutoff);
+    let elected_samples = KdeElector::collect_elected_samples(&phase1.samples, kde_res.election_cutoff);
     let tau = elected_samples
         .iter()
         .map(|s| s.latency_cycles)
@@ -76,17 +75,8 @@ fn test_baremetal_pipeline_execution() -> Result<(), String> {
     assert!(!pools.is_empty(), "Expected non-empty decoded bank pools");
 
     let anchor = &pools[0].addresses[0];
-    let (layout, score) = unsafe {
-        RasCasLayout::isolate(
-            &buffer,
-            anchor,
-            &functions,
-            phase1.threshold_cycles,
-            100,
-            29,
-            false,
-        )?
-    };
+    let (layout, score) =
+        unsafe { RasCasLayout::isolate(&buffer, anchor, &functions, phase1.threshold_cycles, 100, 29, false)? };
     assert_ne!(layout.row_mask, 0, "Pipeline failed to isolate non-zero DRAM row mask");
     assert!(score.passed, "RAS / CAS layout isolation gate failed");
 

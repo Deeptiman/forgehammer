@@ -101,33 +101,22 @@ impl RasCasLayout {
         };
 
         for test_bit in (CACHE_LINE_BITS as usize)..=max_address_bit {
-            let probe = SameBankProbe::build(
-                anchor.physical_addr,
-                test_bit,
-                bank_fns,
-                trace_table.as_mut(),
-            );
+            let probe = SameBankProbe::build(anchor.physical_addr, test_bit, bank_fns, trace_table.as_mut());
             let target_phys = anchor.physical_addr ^ probe.delta_mask;
 
-            let bit_role = match Self::resolve_buffer_ptr(
-                base_vaddr,
-                anchor_pfn,
-                anchor_page_base,
-                slab_size,
-                target_phys,
-            )? {
-                Some(target_ptr) => {
-                    let is_conflict =
-                        unsafe { is_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
-                    if is_conflict {
-                        row_mask |= 1u64 << test_bit;
-                        BitRole::Row
-                    } else {
-                        BitRole::Column
+            let bit_role =
+                match Self::resolve_buffer_ptr(base_vaddr, anchor_pfn, anchor_page_base, slab_size, target_phys)? {
+                    Some(target_ptr) => {
+                        let is_conflict = unsafe { is_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
+                        if is_conflict {
+                            row_mask |= 1u64 << test_bit;
+                            BitRole::Row
+                        } else {
+                            BitRole::Column
+                        }
                     }
-                }
-                None => BitRole::OutOfSlab,
-            };
+                    None => BitRole::OutOfSlab,
+                };
 
             if let Some(table) = trace_table.as_mut() {
                 Self::append_outcome_row(table, &probe, bit_role, max_address_bit);
@@ -136,10 +125,7 @@ impl RasCasLayout {
                 }
             }
 
-            results.push(BitProbeResult {
-                probe,
-                role: bit_role,
-            });
+            results.push(BitProbeResult { probe, role: bit_role });
         }
 
         row_mask = Self::promote_canceling_columns(row_mask, &results);
@@ -161,11 +147,7 @@ impl RasCasLayout {
     }
 
     pub fn from_row_mask(row_mask: u64) -> Self {
-        let row_shift = if row_mask == 0 {
-            0
-        } else {
-            row_mask.trailing_zeros()
-        };
+        let row_shift = if row_mask == 0 { 0 } else { row_mask.trailing_zeros() };
         let column_mask = if row_shift <= CACHE_LINE_BITS {
             0
         } else {
@@ -191,11 +173,7 @@ impl RasCasLayout {
                 if (row_mask & bit_flag) != 0 {
                     continue;
                 }
-                let cancelled_a_row = entry
-                    .probe
-                    .cancel_bits
-                    .iter()
-                    .any(|&c| (row_mask & (1u64 << c)) != 0);
+                let cancelled_a_row = entry.probe.cancel_bits.iter().any(|&c| (row_mask & (1u64 << c)) != 0);
                 if cancelled_a_row {
                     row_mask |= bit_flag;
                     promoted = true;
@@ -251,12 +229,7 @@ impl RasCasLayout {
         Ok(Some(ptr))
     }
 
-    fn append_outcome_row(
-        table: &mut BoxTable,
-        probe: &SameBankProbe,
-        bit_role: BitRole,
-        max_address_bit: usize,
-    ) {
+    fn append_outcome_row(table: &mut BoxTable, probe: &SameBankProbe, bit_role: BitRole, max_address_bit: usize) {
         let (timing_verdict, outcome_action) = match bit_role {
             BitRole::Row => ("\x1b[1;33mCONFLICT\x1b[0m", "\x1b[1;36mRAS (Row)\x1b[0m"),
             BitRole::Column => ("\x1b[1;32mHIT\x1b[0m", "\x1b[1;32mCAS (Col)\x1b[0m"),
@@ -344,8 +317,7 @@ impl RasCasLayout {
     }
 
     pub fn evaluate(&self, results: &[BitProbeResult]) -> LayoutScore {
-        let in_slab: Vec<&BitProbeResult> =
-            results.iter().filter(|r| r.role != BitRole::OutOfSlab).collect();
+        let in_slab: Vec<&BitProbeResult> = results.iter().filter(|r| r.role != BitRole::OutOfSlab).collect();
 
         let locked = in_slab
             .iter()

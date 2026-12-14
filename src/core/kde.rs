@@ -1,7 +1,7 @@
-use crate::ui::box_printer::BoxPrinter;
-use std::f64::consts::PI;
 use crate::mining::address_pair_sampling::AddressSample;
+use crate::ui::box_printer::BoxPrinter;
 use crate::ui::box_table::BoxTable;
+use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug)]
 pub struct KdeConfig {
@@ -112,11 +112,7 @@ impl KdeElector {
         let q3_idx = ((n - 1) as f64 * 0.75).round() as usize;
         let iqr = sorted[q3_idx.min(n - 1)] - sorted[q1_idx.min(n - 1)];
 
-        let scale = if iqr > 0.0 {
-            std_dev.min(iqr / 1.34)
-        } else {
-            std_dev
-        };
+        let scale = if iqr > 0.0 { std_dev.min(iqr / 1.34) } else { std_dev };
         let bandwidth = self.config.bandwidth_scale * 1.06 * scale * nf.powf(-0.2);
         bandwidth.max(self.config.min_bandwidth)
     }
@@ -135,7 +131,8 @@ impl KdeElector {
             .map(|&v| {
                 let u = (x - v) * inv_bw;
                 (-0.5 * u * u).exp()
-            }).sum();
+            })
+            .sum();
         norm * sum
     }
 
@@ -151,7 +148,8 @@ impl KdeElector {
     /// `(election_cutoff, baseline_mode, contention_mode, bandwidth, used_quantile_prior)`.
     pub fn find_separation_cutoff(&self, values: &[u64]) -> (u64, f64, f64, f64, bool) {
         let filtered: Vec<f64> = values
-            .iter().copied()
+            .iter()
+            .copied()
             .filter(|&v| v > 0 && (v as f64) <= self.config.max_value_cutoff)
             .map(|v| v as f64)
             .collect();
@@ -197,9 +195,7 @@ impl KdeElector {
             return (cutoff, min_val, max_val, bandwidth, true);
         }
 
-        let Some(&(baseline_mode, _)) = peaks
-            .iter()
-            .max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        let Some(&(baseline_mode, _)) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
             let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
             return (cutoff, min_val, max_val, bandwidth, true);
         };
@@ -207,7 +203,8 @@ impl KdeElector {
         let Some(&(contention_mode, _)) = peaks
             .iter()
             .filter(|&&(px, _)| px > baseline_mode + self.config.min_regime_separation)
-            .max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        else {
             let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
             return (cutoff, baseline_mode, max_val, bandwidth, true);
         };
@@ -258,7 +255,8 @@ impl KdeElector {
         } else if used_quantile_prior
             || mode_gap < self.config.min_regime_separation
             || elected_candidates < min_elected
-            || ratio > 0.35 {
+            || ratio > 0.35
+        {
             (
                 KdeElectPhaseVerdict::Warn,
                 if used_quantile_prior {
@@ -272,10 +270,7 @@ impl KdeElector {
                 },
             )
         } else {
-            (
-                KdeElectPhaseVerdict::Passed,
-                "bimodal separation and candidate ratio healthy",
-            )
+            (KdeElectPhaseVerdict::Passed, "bimodal separation and candidate ratio healthy")
         };
 
         KdeElectionResult {
@@ -298,12 +293,7 @@ impl KdeElector {
     }
 
     pub fn print_kde_telemetry_with_samples(values: &[u64], result: &KdeElectionResult) {
-        let filtered_f64: Vec<f64> = values
-            .iter()
-            .copied()
-            .filter(|&v| v > 0)
-            .map(|v| v as f64)
-            .collect();
+        let filtered_f64: Vec<f64> = values.iter().copied().filter(|&v| v > 0).map(|v| v as f64).collect();
         let q = SampleQuantiles::from_values(&filtered_f64);
 
         let kde_box = BoxPrinter::new(93);
@@ -315,17 +305,11 @@ impl KdeElector {
         if let Some(sq) = q {
             kde_box.row(
                 "Quantiles (q10/q25/q50/q75/q90)",
-                &format!(
-                    "{:.0} / {:.0} / {:.0} / {:.0} / {:.0}",
-                    sq.q10, sq.q25, sq.q50, sq.q75, sq.q90
-                ),
+                &format!("{:.0} / {:.0} / {:.0} / {:.0} / {:.0}", sq.q10, sq.q25, sq.q50, sq.q75, sq.q90),
             );
         }
         kde_box.row("Election Cutoff (tau)", &format!("{}", result.election_cutoff));
-        kde_box.row(
-            "Elected Candidates (>= tau)",
-            &format!("{}", result.elected_candidates),
-        );
+        kde_box.row("Elected Candidates (>= tau)", &format!("{}", result.elected_candidates));
         kde_box.row(
             "Election Verdict",
             &format!("{} ({})", result.verdict.as_str(), result.verdict_reason),
@@ -333,10 +317,7 @@ impl KdeElector {
         kde_box.footer();
     }
 
-    pub fn collect_elected_samples(
-        samples: &[AddressSample],
-        election_cutoff: u64,
-    ) -> Vec<AddressSample> {
+    pub fn collect_elected_samples(samples: &[AddressSample], election_cutoff: u64) -> Vec<AddressSample> {
         samples
             .iter()
             .copied()
@@ -344,12 +325,7 @@ impl KdeElector {
             .collect()
     }
 
-    pub fn print_elected_samples(
-        elected: &[AddressSample],
-        election_cutoff: u64,
-        max_rows: usize,
-        verbose: bool,
-    ) {
+    pub fn print_elected_samples(elected: &[AddressSample], election_cutoff: u64, max_rows: usize, verbose: bool) {
         if !verbose {
             return;
         }

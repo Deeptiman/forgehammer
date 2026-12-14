@@ -37,16 +37,9 @@ impl BankConflictVerifier {
         row_mask: u64,
         dump_pairs: bool,
     ) -> BankVerificationReport {
-        let same_bank_conflict_ratios = Self::test_intra_bucket_same_bank_conflicts(
-            buckets,
-            sample_pairs,
-            rounds,
-            tau,
-            row_mask,
-            dump_pairs,
-        );
-        let cross_bank_leakage_ratios =
-            Self::test_inter_bucket_cross_bank_leakage(buckets, rounds, tau);
+        let same_bank_conflict_ratios =
+            Self::test_intra_bucket_same_bank_conflicts(buckets, sample_pairs, rounds, tau, row_mask, dump_pairs);
+        let cross_bank_leakage_ratios = Self::test_inter_bucket_cross_bank_leakage(buckets, rounds, tau);
 
         BankVerificationReport {
             same_bank_conflict_ratios,
@@ -63,9 +56,7 @@ impl BankConflictVerifier {
         if k == 1 {
             return vec![0];
         }
-        (0..k)
-            .map(|i| (i * (len - 1)) / (k - 1))
-            .collect()
+        (0..k).map(|i| (i * (len - 1)) / (k - 1)).collect()
     }
 
     /// Generates a strided ordering of candidate peer indices so sampling

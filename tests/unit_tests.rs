@@ -1,4 +1,4 @@
-use forgehammer::core::kde::{KdeConfig, KdeElector, KdeElectPhaseVerdict};
+use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 
 #[test]
 fn test_kde_empty_and_zero_inputs() {
