@@ -305,7 +305,7 @@ fn run_phase3(cli: &CliConfig, buffer: &HugePageBuffer, tau: u64) -> Result<(Pha
     println!(
         "[PHASE-3 STEP-2] complete_pools={} (addresses_per_bank={}, tau={})",
         pool_report.pools.len(),
-        32,
+        cli.addresses_per_bank,
         tau,
     );
 
