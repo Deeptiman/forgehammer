@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use crate::core::pagemap::PageMapInspector;
+use crate::HugePageBuffer;
 use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_pool::BankPool;
-use crate::timer::measure_clean_pair;
 use crate::ui::box_printer::BoxPrinter;
 use crate::ui::box_table::BoxTable;
 
@@ -18,6 +18,11 @@ const MIN_COMPLETE_POOL_MEMBERS: usize = 32;
 struct BasisRow {
     pivot_bit: usize,
     row_bits: u64,
+}
+
+pub struct BankSignatureMap {
+    pub signature: usize,
+    pub addresses: Vec<Address>,
 }
 
 /// Recovered GF(2) linear bank-selection masks (`sig = parity(phys_addr & mask[i]) << i`).
@@ -40,6 +45,41 @@ impl BankAddressFunctions {
 
         print_rref_matrix(&row_basis, MIN_DRAM_BIT, max_column_bit);
         Self { xor_masks }
+    }
+
+    pub fn get_bank_pools(buffer: &HugePageBuffer, address_functions: &BankAddressFunctions,
+                          stride_bytes: usize, max_per_bucket: usize) -> Result<Vec<BankSignatureMap>, String> {
+        let num_banks = 1usize << address_functions.xor_masks.len();
+        let mut buckets: Vec<BankSignatureMap> = (0..num_banks)
+            .map(|sig| BankSignatureMap {
+                signature: sig,
+                addresses: Vec::with_capacity(max_per_bucket),
+            }).collect();
+
+        let base_vaddr = buffer.virtual_addr();
+        let base_ptr = base_vaddr as *const u8;
+        let size_bytes = buffer.size();
+
+        let mut offset = 0usize;
+        while offset < size_bytes {
+            if buckets.iter().all(|b| b.addresses.len() >= max_per_bucket) {
+                break;
+            }
+            let vaddr = base_vaddr + offset as u64;
+            let (_phys_page, pfn) = PageMapInspector::virtual_to_physical(vaddr)?;
+            let phys_addr = (pfn << 12) | ((offset as u64) & 0xFFF);
+            let sig = address_functions.bank_signature(phys_addr);
+
+            if buckets[sig].addresses.len() < max_per_bucket {
+                buckets[sig].addresses.push(Address {
+                    virtual_addr: unsafe { base_ptr.add(offset) },
+                    physical_addr: phys_addr,
+                    page_offset: offset,
+                });
+            }
+            offset += stride_bytes;
+        }
+        Ok(buckets)
     }
 
     /// Computes the bank signature for a physical address by taking the GF(2) parity
@@ -313,4 +353,50 @@ pub fn print_recovered_bank_xor_masks(pools: &[BankPool], targets_per_bank: usiz
         );
     }
     ui.footer();
+}
+
+pub fn print_bank_pools(pools: &[BankSignatureMap], address_functions: &BankAddressFunctions,
+                        max_address_per_pool: usize) {
+    let sig_bits = address_functions.xor_masks.len().max(1);
+    let mut table = BoxTable::new(
+        "BANK POOL PARTITIONED BY UNIQUE SIGNATURE",
+        [
+            "#",
+            "Signature (Dec)",
+            "Signature (Bin)",
+            "Count",
+            "Target",
+            "First Virtual Addr",
+            "First Physical Addr",
+            "Offset Range",
+        ],
+    );
+
+    for (idx, pool) in pools.iter().enumerate() {
+        let count = pool.addresses.len();
+        let sig_bin = format!("0b{:0width$b}", pool.signature, width = sig_bits);
+
+        let (first_virtual, first_physical, offset_span) = 
+            match (pool.addresses.first(), pool.addresses.last()) {
+            (Some(first), Some(last)) => (
+                format!("{:#016x}", first.virtual_addr as usize),
+                format!("{:#018x}", first.physical_addr),
+                format!("{:#x} .. {:#x}", first.page_offset, last.page_offset),
+            ),
+            _ => (String::from("-"), String::from("-"), String::from("empty")),
+        };
+
+        table.add_row([
+            format!("{}", idx + 1),
+            format!("B{:02} -> ({})", pool.signature, pool.signature),
+            sig_bin,
+            format!("{}", count),
+            format!("{}", max_address_per_pool),
+            first_virtual,
+            first_physical,
+            offset_span,
+        ]);
+    }
+
+    table.render();
 }

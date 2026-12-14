@@ -2,7 +2,7 @@ use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode, Mem
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{AddressSample, AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES};
-use forgehammer::mining::bank_function::{print_recovered_bank_xor_masks, BankAddressFunctions};
+use forgehammer::mining::bank_function::{print_recovered_bank_xor_masks, BankAddressFunctions, print_bank_pools};
 use forgehammer::mining::bank_mapper::BankMapper;
 use forgehammer::mining::bitflip::BitFlipScanner;
 use forgehammer::mining::hammer::{FencePolicy, Hammer};
@@ -155,8 +155,10 @@ fn run() -> Result<(), String> {
     }
 
     let address_functions = BankAddressFunctions::decode_from_pools(&pool_report.pools, cli.max_address_bit);
-
     print_recovered_bank_xor_masks(&pool_report.pools, cli.targets_per_bank, &address_functions.xor_masks);
+
+    let pools = BankAddressFunctions::get_bank_pools(&buffer, &address_functions, 64, cli.targets_per_bank)?;
+    print_bank_pools(&pools, &address_functions, cli.targets_per_bank);
 
     let gate = verify_bank_leakage(
         &address_functions,
