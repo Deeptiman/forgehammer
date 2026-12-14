@@ -1,8 +1,8 @@
-use std::time::{Duration, Instant};
 use crate::mining::bitflip::{BitFlip, BitFlipScanner};
 use crate::mining::hammer::{FencePolicy, Hammer};
 use crate::mining::row_mapper::{DecodedRow, RowMapper};
 use crate::ui::box_table::BoxTable;
+use std::time::{Duration, Instant};
 
 /// Configuration for aggressor/victim row hammering and TRR probing experiments.
 #[derive(Debug, Clone)]
