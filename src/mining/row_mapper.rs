@@ -1,19 +1,17 @@
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
-use crate::mining::bank_discovery::BankAddress;
+use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_function::BankAddressFunctions;
 use crate::mining::ras_cas_layout::{DramCoordinates, RasCasLayout};
 
 const CACHE_LINE: usize = 64;
 
-/// Full decoded DRAM location inside the contiguous hugepage slabs.
 #[derive(Debug, Clone)]
 pub struct DecodedRow {
-    pub address: BankAddress,
+    pub address: Address,
     pub coords: DramCoordinates,
 }
 
-/// Fast contiguous virtual to physical address translator for hugepage slabs.
 pub struct ContiguousSlabMap {
     pub base_virt: u64,
     pub base_phys: u64,
@@ -56,11 +54,9 @@ impl ContiguousSlabMap {
     }
 }
 
-// Builds same-bank row sets and aggressor/victim groups from the recovered layout.
 pub struct RowMapper;
 
 impl RowMapper {
-    // Iterate the slab at cache-line stride and collect every address that decodes to `target_bank`.
     pub fn collect_bank_rows(
         buffer: &HugePageBuffer,
         layout: &RasCasLayout,
@@ -79,8 +75,6 @@ impl RowMapper {
                 break;
             };
 
-            // Confirm the PFN matches the contiguos assumption for the first page only and
-            // subsequent pages are assumed contiguos on Explicit1GB.
             if offset == 0 {
                 let (actual_phys, _) = PageMapInspector::virtual_to_physical(virt)?;
                 if actual_phys != phys {
@@ -89,12 +83,14 @@ impl RowMapper {
             }
 
             let coords = layout.decode(phys, bank_fns);
-            if coords.bank == target_bank && seen_rows.insert(coords.row) {
+            let bank = bank_fns.bank_signature(phys);
+
+            if bank == target_bank && seen_rows.insert(coords.row) {
                 rows.push(DecodedRow {
-                    address: BankAddress {
-                        virt_addr: unsafe { (translator.base_virt as *const u8).add(offset) },
-                        phys_addr: phys,
-                        offset,
+                    address: Address {
+                        virtual_addr: unsafe { (translator.base_virt as *const u8).add(offset) },
+                        physical_addr: phys,
+                        page_offset: offset,
                     },
                     coords,
                 });
@@ -106,8 +102,6 @@ impl RowMapper {
         Ok(rows)
     }
 
-    /// Select `sides` aggressor rows spaced by `row_spacing` inside the same bank.
-    /// Classic double-sided uses spacing >= 2 (aggressors around a victim).
     pub fn select_aggressors_with_victims(
         bank_rows: &[DecodedRow],
         row_spacing: u64,
@@ -131,7 +125,43 @@ impl RowMapper {
         None
     }
 
-    /// Returns (spacing, triple_count) for every even spacing that has a midpoint victim.
+    pub fn select_many_sided(bank_rows: &[DecodedRow], sides: usize) -> Option<(Vec<DecodedRow>, Vec<DecodedRow>)> {
+        if sides < 2 || bank_rows.len() < sides + 1 {
+            return None;
+        }
+        let row_set: std::collections::HashSet<u64> = bank_rows.iter().map(|r| r.coords.row).collect();
+
+        for start in 0..=bank_rows.len() - sides {
+            let window = &bank_rows[start..start + sides];
+            let agg_rows: std::collections::HashSet<u64> = window.iter().map(|r| r.coords.row).collect();
+
+            let mut victims = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for agg in window {
+                for delta in [1i64, -1i64] {
+                    let Some(n) = (agg.coords.row as i64).checked_add(delta) else {
+                        continue;
+                    };
+                    if n < 0 {
+                        continue;
+                    }
+                    let n = n as u64;
+                    if row_set.contains(&n)
+                        && !agg_rows.contains(&n)
+                        && seen.insert(n)
+                        && let Some(r) = bank_rows.iter().find(|r| r.coords.row == n)
+                    {
+                        victims.push(r.clone());
+                    }
+                }
+            }
+            if !victims.is_empty() {
+                return Some((window.to_vec(), victims));
+            }
+        }
+        None
+    }
+
     pub fn available_spacings(decoded_rows: &[DecodedRow]) -> Vec<(u64, usize)> {
         let row_set: std::collections::HashSet<u64> = decoded_rows.iter().map(|r| r.coords.row).collect();
 

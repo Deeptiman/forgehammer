@@ -1,18 +1,67 @@
-use forgehammer::cli::CliConfig;
+use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode};
+use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
-use forgehammer::mining::bank_discovery::{BankDiscoveryConfig, BankDiscoveryEngine};
-use forgehammer::mining::bank_function::BankAddressFunctions;
-use forgehammer::mining::bank_mapper::BankMapper;
-use forgehammer::mining::ras_cas_layout::RasCasLayout;
-use forgehammer::mining::row_mapper::RowMapper;
-use forgehammer::mining::verifier::BankConflictVerifier;
+use forgehammer::mining::address_pair_sampling::{
+    AddressPairLatencyReport, AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES,
+};
+use forgehammer::mining::bank_function::{BankAddressFunctions, print_bank_pools, print_recovered_bank_xor_masks};
+use forgehammer::mining::bank_leakage_threshold::{BankLeakageThresholds, verify_bank_leakage};
+use forgehammer::mining::bank_pool::{BankPoolBuilder, BankPoolConfig, BankPoolReport};
+use forgehammer::mining::hammer::FencePolicy;
+use forgehammer::mining::ras_cas_layout::{LayoutScore, RasCasLayout};
+use forgehammer::mining::row_mapper::{DecodedRow, RowMapper};
+use forgehammer::mining::trr::{TargetRowRefresh, TrrConfig};
 use forgehammer::ui::box_printer::BoxPrinter;
 use forgehammer::ui::box_table::BoxTable;
-use forgehammer::ui::gate::{
-    evaluate_clustering_gate, evaluate_kde_gate, evaluate_layout_gate, evaluate_row_mapping_gate,
-    evaluate_verification_gate, evaluate_xor_basis_gate, print_scorecard,
-};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Pass,
+    Warn,
+    Fail,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Status::Pass => "PASS",
+            Status::Warn => "WARN",
+            Status::Fail => "FAIL",
+        }
+    }
+
+    fn colored_badge(self) -> String {
+        match self {
+            Status::Pass => "\x1b[1;32m[PASS]\x1b[0m".to_string(),
+            Status::Warn => "\x1b[1;33m[WARN]\x1b[0m".to_string(),
+            Status::Fail => "\x1b[1;31m[FAIL]\x1b[0m".to_string(),
+        }
+    }
+
+    fn is_fail(self) -> bool {
+        matches!(self, Status::Fail)
+    }
+}
+
+struct PhaseSummary {
+    phase: &'static str,
+    status: Status,
+    primary: String,
+    secondary: String,
+}
+
+struct Phase3Result {
+    pool_report: BankPoolReport,
+    address_functions: BankAddressFunctions,
+    layout: RasCasLayout,
+    layout_score: LayoutScore,
+    coherent_pools: usize,
+    distinct_signatures: usize,
+    diff_clean_hits: usize,
+    diff_trials: usize,
+}
 
 fn main() {
     if let Err(err) = run() {
@@ -35,188 +84,486 @@ fn run() -> Result<(), String> {
     }
 
     let size_bytes = cli.buffer_size_mb * 1024 * 1024;
-    let alloc_mode = match cli.mode_str.as_str() {
-        "1gb" => AllocationMode::Explicit1GB,
-        _ => AllocationMode::Explicit1GB,
-    };
-    let buffer = HugePageBuffer::allocate(size_bytes, alloc_mode)?;
+    let buffer = HugePageBuffer::allocate(size_bytes, cli.alloc_mode)?;
+
+    let (is_contiguous, segments) = PageMapInspector::check_physical_contiguity(&buffer)?;
+    if !is_contiguous {
+        let source_note = if cli.mode_explicit {
+            format!("--mode {}", cli.mode_str)
+        } else {
+            "default 1gb mode".to_string()
+        };
+        eprintln!(
+            "[WARN] Slab ({source_note}) spans {segments} non-contiguous physical segments; row-spacing assumptions may be fragmented."
+        );
+    } else if cli.alloc_mode != AllocationMode::Explicit1GB || cli.mode_explicit {
+        println!(
+            "[MEM] Slab ({:?}, explicit={}) verified as 1 contiguous physical segment.",
+            cli.alloc_mode, cli.mode_explicit
+        );
+    }
 
     if cli.verbose {
         PageMapInspector::inspect_buffer_frames(&buffer)?;
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     }
 
-    let discovery_cfg = BankDiscoveryConfig {
-        calibration_samples: cli.calibration_samples,
-        drama_rounds: cli.drama_rounds,
-        targets_per_bank: cli.targets_per_bank,
-        max_address_bit: cli.max_address_bit,
-        ..BankDiscoveryConfig::default()
-    };
-    let discovery = BankDiscoveryEngine::discover(&buffer, discovery_cfg)?;
+    let mut report_rows: Vec<PhaseSummary> = Vec::with_capacity(4);
 
-    let above_tau = discovery
-        .raw_latencies
+    // Phase-1: AddressSampling
+    let (phase1, min_required, max_allowed, p1_status) = run_phase1(&cli, &buffer)?;
+    report_rows.push(PhaseSummary {
+        phase: "Phase-1: AddressSampling",
+        status: p1_status,
+        primary: format!(
+            "{}/{} pairs > {} cyc",
+            phase1.conflict_count, phase1.total_sampled, phase1.threshold_cycles
+        ),
+        secondary: format!("Allowed band: {}..={}", min_required, max_allowed),
+    });
+    if p1_status.is_fail() {
+        print_final_report(&report_rows);
+        return Err("Stopping pipeline: Phase-1 AddressSampling failed.".into());
+    }
+
+    // Phase-2: KDE election
+    let (p2_status, elected, ballots, cutoff, tau) = run_phase2(&cli, &phase1)?;
+    report_rows.push(PhaseSummary {
+        phase: "Phase-2: KDE election",
+        status: p2_status,
+        primary: format!("{}/{} elected (tau={} cyc)", elected, ballots, tau),
+        secondary: format!("Cutoff: {} cyc", cutoff),
+    });
+    if p2_status.is_fail() {
+        print_final_report(&report_rows);
+        return Err("Stopping pipeline: Phase-2 KDE election failed.".into());
+    }
+
+    // Phase-3: Bank Pool Discovery and Preview RAS/CAS Layout
+    let (p3, p3_status) = run_phase3(&cli, &buffer, tau)?;
+    report_rows.push(PhaseSummary {
+        phase: "Phase-3: Bank Pool Discovery and Preview RAS/CAS Layout",
+        status: p3_status,
+        primary: format!(
+            "Pools: {} | Masks: {} | Coherent: {}/{}",
+            p3.pool_report.pools.len(),
+            p3.address_functions.xor_masks.len(),
+            p3.coherent_pools,
+            p3.distinct_signatures,
+        ),
+        secondary: format!(
+            "RAS b{}..b{} | diff={}/{}",
+            p3.layout_score.ras_start_bit, p3.layout_score.ras_end_bit, p3.diff_clean_hits, p3.diff_trials,
+        ),
+    });
+    if p3_status.is_fail() {
+        print_final_report(&report_rows);
+        return Err("Stopping pipeline: Phase-3 bank/layout check failed.".into());
+    }
+
+    // Phase-4: TRR, Hammering
+    let num_banks = 1usize << p3.address_functions.xor_masks.len().max(1);
+    let target_bank = cli.target_bank.min(num_banks - 1);
+    let (rows_collected, flip_count, executed) =
+        run_phase4(&cli, &buffer, &p3.layout, &p3.address_functions, target_bank);
+
+    let p4_status = if !executed {
+        Status::Fail
+    } else if flip_count > 0 {
+        Status::Pass
+    } else {
+        Status::Warn
+    };
+
+    report_rows.push(PhaseSummary {
+        phase: "Phase-4: TRR, Hammering",
+        status: p4_status,
+        primary: format!("B{:02}: {} rows | {} flips", target_bank, rows_collected, flip_count),
+        secondary: format!("Mode: {:?} | Rounds: {}", cli.hammer_mode, cli.hammer_rounds),
+    });
+
+    print_final_report(&report_rows);
+    if p4_status.is_fail() {
+        return Err("Stopping pipeline: Phase-4 TRR hammering failed to execute.".into());
+    }
+
+    Ok(())
+}
+
+fn run_phase1(
+    cli: &CliConfig,
+    buffer: &HugePageBuffer,
+) -> Result<(AddressPairLatencyReport, usize, usize, Status), String> {
+    if cli.calibration_samples < 64 {
+        return Err(format!("--samples must be at least 64 (got {}).", cli.calibration_samples));
+    }
+    if !cli.calibration_samples.is_power_of_two() {
+        return Err(format!(
+            "--samples must be a power of two >= 64 (got {}).",
+            cli.calibration_samples
+        ));
+    }
+
+    let min_required = (((cli.calibration_samples as f64) * 0.04).ceil() as usize)
+        .max(16)
+        .min(cli.calibration_samples);
+    let max_allowed = (((cli.calibration_samples as f64) * 0.35).floor() as usize).max(min_required);
+
+    let cfg = AddressPairSamplingConfig {
+        sample_pairs: cli.calibration_samples,
+        rounds: cli.drama_rounds,
+        threshold_cycles: DEFAULT_PHASE1_THRESHOLD_CYCLES,
+        min_conflict_pairs: min_required,
+        verbose: cli.verbose,
+    };
+
+    let report = unsafe { AddressPairSamplingEngine::run_address_pair_sampling(buffer, cfg)? };
+    let in_band = report.conflict_count >= min_required && report.conflict_count <= max_allowed;
+
+    let status = if report.passed && in_band {
+        Status::Pass
+    } else if report.conflict_count > 0 {
+        Status::Warn
+    } else {
+        Status::Fail
+    };
+
+    println!(
+        "[PHASE-1] {} ({}/{} pairs > {} cycles)",
+        status.label(),
+        report.conflict_count,
+        report.total_sampled,
+        report.threshold_cycles
+    );
+
+    Ok((report, min_required, max_allowed, status))
+}
+
+fn run_phase2(cli: &CliConfig, phase1: &AddressPairLatencyReport) -> Result<(Status, usize, usize, u64, u64), String> {
+    let elector = KdeElector::new(KdeConfig::default());
+    let result = elector.run_candidate_election(&phase1.raw_latencies);
+
+    KdeElector::print_kde_telemetry_with_samples(&phase1.raw_latencies, &result);
+
+    let elected_samples = KdeElector::collect_elected_samples(&phase1.samples, result.election_cutoff);
+    KdeElector::print_elected_samples(&elected_samples, result.election_cutoff, phase1.total_sampled, cli.verbose);
+
+    let status = match result.verdict {
+        KdeElectPhaseVerdict::Failed => Status::Fail,
+        _ => match result.verdict.as_str().trim().to_ascii_uppercase().as_str() {
+            "PASS" | "PASSED" => Status::Pass,
+            "WARN" | "WARNING" => Status::Warn,
+            _ => Status::Fail,
+        },
+    };
+
+    println!(
+        "[PHASE-2] {} ({}/{} candidates elected >= {} cycles — {})",
+        status.label(),
+        result.elected_candidates,
+        result.total_ballots,
+        result.election_cutoff,
+        result.verdict_reason
+    );
+
+    if status.is_fail() {
+        return Ok((
+            Status::Fail,
+            result.elected_candidates,
+            result.total_ballots,
+            result.election_cutoff,
+            0,
+        ));
+    }
+
+    let tau = elected_samples
         .iter()
-        .filter(|&&l| l >= discovery.conflict_threshold)
-        .count();
-    let total_clustered_addrs: usize = discovery.bank_pools.iter().map(|p| p.members.len()).sum();
-    let expected_banks = 1usize.checked_shl(discovery.bank_xor_masks.len() as u32).unwrap_or(0);
+        .map(|s| s.latency_cycles)
+        .filter(|&lat| lat > 0)
+        .min()
+        .ok_or_else(|| {
+            "Cannot determine conflict threshold tau: elected_samples has no positive latencies".to_string()
+        })?;
 
-    let kde_gate = evaluate_kde_gate(
-        discovery.peak_hit,
-        discovery.peak_conflict,
-        above_tau,
-        discovery.raw_latencies.len(),
-    );
-    let clustering_gate = evaluate_clustering_gate(discovery.bank_pools.len(), expected_banks, total_clustered_addrs);
+    Ok((
+        status,
+        result.elected_candidates,
+        result.total_ballots,
+        result.election_cutoff,
+        tau,
+    ))
+}
 
-    if !kde_gate.is_ok() || !clustering_gate.is_ok() {
-        print_scorecard(&[kde_gate, clustering_gate]);
-        return Err("Aborting pipeline: Phase 1/2 bank discovery acceptance gate failed.".into());
-    }
-
-    let functions = BankAddressFunctions {
-        xor_masks: discovery.bank_xor_masks.clone(),
+fn run_phase3(cli: &CliConfig, buffer: &HugePageBuffer, tau: u64) -> Result<(Phase3Result, Status), String> {
+    let pool_cfg = BankPoolConfig {
+        drama_rounds: cli.drama_rounds,
+        addresses_per_bank: cli.addresses_per_bank,
+        verbose: cli.verbose,
     };
-    let buckets = BankMapper::partition_slab(&buffer, &functions, 4096, 128)?;
-    BankMapper::print_buckets(&buckets, &functions, 128);
 
-    let xor_basis_gate = evaluate_xor_basis_gate(&discovery.bank_xor_masks, buckets.len());
-
-    if !xor_basis_gate.is_ok() {
-        print_scorecard(&[kde_gate, clustering_gate, xor_basis_gate]);
-        return Err("Aborting pipeline: Phase 3 GF(2) XOR basis & mapping gate failed.".into());
-    }
-
-    let verification = BankConflictVerifier::validate_bank_partitions(
-        &buckets,
-        cli.calibration_samples,
-        cli.drama_rounds,
-        discovery.conflict_threshold,
+    let pool_report = BankPoolBuilder::build_pools(buffer, tau, pool_cfg)?;
+    println!(
+        "[PHASE-3 STEP-2] complete_pools={} (addresses_per_bank={}, tau={})",
+        pool_report.pools.len(),
+        cli.addresses_per_bank,
+        tau,
     );
-    let verify_gate =
-        evaluate_verification_gate(&verification.same_bank_conflict_ratios, &verification.cross_bank_leakage_ratios);
-    let verify_ok = verify_gate.is_ok();
-    if !verify_ok {
-        return Err("Aborting pipeline: Empirical bank verification gate failed.".into());
+
+    if pool_report.pools.is_empty() {
+        return Err("Phase-3 Step-2 failed: no bank pools reached target size".to_string());
     }
 
-    let anchor = &buckets[0].addresses[0];
-    let bank_fns = functions;
+    let address_functions = BankAddressFunctions::decode_from_pools(&pool_report.pools, cli.max_address_bit);
+    print_recovered_bank_xor_masks(&pool_report.pools, cli.addresses_per_bank, &address_functions.xor_masks);
+
+    let pools = BankAddressFunctions::get_bank_pools(buffer, &address_functions, 64, cli.addresses_per_bank)?;
+    print_bank_pools(&pools, &address_functions, cli.addresses_per_bank);
+
+    let anchor = &pools[0].addresses[0];
     let (layout, layout_score) = unsafe {
         RasCasLayout::isolate(
-            &buffer,
+            buffer,
             anchor,
-            &bank_fns,
-            discovery.conflict_threshold,
+            &address_functions,
+            DEFAULT_PHASE1_THRESHOLD_CYCLES,
             cli.drama_rounds,
             cli.max_address_bit,
             cli.verbose,
         )?
     };
 
-    let sample = buckets[0].addresses.last().unwrap_or(anchor);
-    let coords = layout.decode(sample.phys_addr, &bank_fns);
+    let sample_addr = pools[0].addresses.last().unwrap_or(anchor).physical_addr;
+    print_layout_and_sample(&layout, &address_functions, sample_addr);
 
+    if !layout_score.passed {
+        return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
+    }
+
+    let gate = verify_bank_leakage(
+        &address_functions,
+        &pool_report.pools,
+        cli.addresses_per_bank,
+        tau,
+        cli.drama_rounds,
+        address_functions.xor_masks.len(),
+        BankLeakageThresholds::default(),
+    );
+
+    let status = if gate.healthy && layout_score.passed {
+        Status::Pass
+    } else if layout_score.passed || gate.consistent_pools > 0 {
+        Status::Warn
+    } else {
+        Status::Fail
+    };
+
+    println!(
+        "[PHASE-3 GATE] verdict={} coherent_pools={} distinct_sigs={} same_sig={}/{} diff_sig={}/{}",
+        status.label(),
+        gate.consistent_pools,
+        gate.distinct_signatures,
+        gate.same_signature_conflict_hits,
+        gate.same_signature_trials,
+        gate.diff_signature_clean_hits,
+        gate.diff_signature_trials,
+    );
+
+    let p3 = Phase3Result {
+        pool_report,
+        address_functions,
+        layout,
+        layout_score,
+        coherent_pools: gate.consistent_pools,
+        distinct_signatures: gate.distinct_signatures,
+        diff_clean_hits: gate.diff_signature_clean_hits,
+        diff_trials: gate.diff_signature_trials,
+    };
+
+    Ok((p3, status))
+}
+
+fn print_layout_and_sample(layout: &RasCasLayout, address_functions: &BankAddressFunctions, sample_phys_addr: u64) {
+    let coords = layout.decode(sample_phys_addr, address_functions);
     let summary_ui = BoxPrinter::new(89);
     summary_ui.header("DRAM BANK MASKS AND SAMPLE ADDRESS DECODER");
-    summary_ui.row("Bank XOR Masks", &format!("{}", bank_fns.xor_masks.len()));
-    summary_ui.row("RAS (Row) Mask", &format!("{:#010x} (bits 15..28)", layout.row_mask));
+    summary_ui.row("Bank XOR Masks", &format!("{}", address_functions.xor_masks.len()));
+    let ras_end = if layout.row_mask != 0 {
+        63 - layout.row_mask.leading_zeros()
+    } else {
+        layout.row_shift
+    };
+    let cas_end = layout.row_shift.saturating_sub(1);
+
+    summary_ui.row(
+        "RAS (Row) Mask",
+        &format!("{:#010x} (bits {}..{})", layout.row_mask, layout.row_shift, ras_end),
+    );
     summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
-    summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..14)", layout.column_mask));
+    summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..{})", layout.column_mask, cas_end));
     summary_ui.divider();
-    summary_ui.row("Sample Phys Address", &format!("0x{:012x}", sample.phys_addr));
+    summary_ui.row("Sample Phys Address", &format!("0x{:012x}", sample_phys_addr));
     summary_ui.row("  |- Bank ID", &format!("B{:02} (dec {})", coords.bank, coords.bank));
     summary_ui.row("  |- RAS Row", &format!("{:#06x} (row {})", coords.row, coords.row));
     summary_ui.row("  |- CAS Column", &format!("{:#05x} (col {})", coords.column, coords.column));
     summary_ui.row("  |- Cache-Line Offset", &format!("{} / 64 B (bits 0..5)", coords.byte_offset));
     summary_ui.footer();
+}
 
-    let layout_gate = evaluate_layout_gate(&layout_score);
-    let layout_gate_ok = layout_gate.is_ok();
-    if !layout_gate_ok {
-        return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
+fn build_trr_config(
+    cli: &CliConfig,
+    layout: &RasCasLayout,
+    address_functions: &BankAddressFunctions,
+    buffer_size: usize,
+    target_bank: usize,
+) -> (TrrConfig, usize) {
+    let row_size = 1usize << layout.row_shift;
+    let total_rows_in_slab = buffer_size / row_size;
+    let banks = 1usize << address_functions.xor_masks.len().max(1);
+    let rows_per_bank = (total_rows_in_slab / banks).max(1);
+    let lines_per_row = (row_size / 64).clamp(1, 64);
+
+    let cfg = TrrConfig {
+        sides: cli.sides.max(2),
+        row_spacing: cli.row_spacing,
+        hammer_rounds: cli.hammer_rounds,
+        time_limit: cli.time_limit,
+        fill_byte: 0xAA,
+        lines_per_row,
+        max_bank_rows: rows_per_bank,
+        target_bank,
+        verbose: cli.verbose,
+        fence_policy: match cli.fence_policy {
+            CliFencePolicy::None => FencePolicy::None,
+            CliFencePolicy::Pair => FencePolicy::Pair,
+            CliFencePolicy::Full => FencePolicy::Full,
+        },
+    };
+
+    (cfg, rows_per_bank)
+}
+
+fn run_phase4(
+    cli: &CliConfig,
+    buffer: &HugePageBuffer,
+    layout: &RasCasLayout,
+    address_functions: &BankAddressFunctions,
+    target_bank: usize,
+) -> (usize, usize, bool) {
+    let (cfg, rows_per_bank) = build_trr_config(cli, layout, address_functions, buffer.size(), target_bank);
+
+    let bank_rows: Vec<DecodedRow> =
+        match RowMapper::collect_bank_rows(buffer, layout, address_functions, target_bank, rows_per_bank) {
+            Ok(rows) => {
+                println!("[+] Bank B{:02}: collected {} distinct rows", target_bank, rows.len());
+                rows
+            }
+            Err(err) => {
+                eprintln!("[WARN] Row mapping failed: {}", err);
+                return (0, 0, false);
+            }
+        };
+
+    if bank_rows.is_empty() {
+        eprintln!(
+            "[TRR] Skipping hammer modes: no bank rows available for bank B{:02}",
+            target_bank
+        );
+        return (0, 0, false);
     }
 
-    let target_bank = 0usize;
-    let row_size = 1usize << layout.row_shift;
-    let total_rows_in_slab = buffer.size() / row_size;
-    let banks = 1usize << bank_fns.xor_masks.len();
-    let rows_per_bank = total_rows_in_slab / banks;
-
-    let mut rows_collected = 0usize;
-    let mut spacing_available = false;
-    let mut aggressor_count = 0usize;
-    let mut victim_count = 0usize;
-
-    match RowMapper::collect_bank_rows(&buffer, &layout, &bank_fns, target_bank, rows_per_bank) {
-        Ok(rows) => {
-            rows_collected = rows.len();
-            let available = RowMapper::available_spacings(&rows);
-            spacing_available = available.iter().any(|(s, _)| *s == cli.row_spacing);
-
-            if available.is_empty() {
-                println!("    No even spacing has a midpoint victim in this bank");
-            } else if spacing_available {
-                if let Some((aggressors, victims)) = RowMapper::select_aggressors_with_victims(&rows, cli.row_spacing) {
-                    aggressor_count = aggressors.len();
-                    victim_count = victims.len();
-
-                    let mut table =
-                        BoxTable::new("ROW MAPPING: AGGRESSORS & VICTIM", ["Role", "Index", "Row", "Physical Address"]);
-
-                    for (i, a) in aggressors.iter().enumerate() {
-                        table.add_row([
-                            "Aggressor".to_string(),
-                            i.to_string(),
-                            format!("{:#06x}", a.coords.row),
-                            format!("0x{:016x}", a.address.phys_addr),
-                        ]);
-                    }
-                    for (i, v) in victims.iter().enumerate() {
-                        table.add_row([
-                            "Victim".to_string(),
-                            i.to_string(),
-                            format!("{:#06x}", v.coords.row),
-                            format!("0x{:016x}", v.address.phys_addr),
-                        ]);
-                    }
-                    table.render();
+    let rows_collected = bank_rows.len();
+    let flips = match cli.hammer_mode {
+        HammerMode::DoubleSided => match TargetRowRefresh::run_double_sided(&bank_rows, &cfg) {
+            Ok(report) => {
+                TargetRowRefresh::print_report(&report, "DOUBLE-SIDED HAMMER RESULT");
+                report.flips.len()
+            }
+            Err(err) => {
+                eprintln!("[TRR] double-sided failed: {}", err);
+                0
+            }
+        },
+        HammerMode::DoubleSidedAsm => match TargetRowRefresh::run_double_sided_asm(&bank_rows, &cfg) {
+            Ok(report) => {
+                TargetRowRefresh::print_report(&report, "DOUBLE-SIDED ASM HAMMER RESULT");
+                report.flips.len()
+            }
+            Err(err) => {
+                eprintln!("[TRR] double-sided-asm failed: {}", err);
+                0
+            }
+        },
+        HammerMode::Uniform => match TargetRowRefresh::run_uniform(&bank_rows, &cfg) {
+            Ok(report) => {
+                TargetRowRefresh::print_report(&report, "MULTI-SIDED HAMMER RESULT");
+                report.flips.len()
+            }
+            Err(err) => {
+                eprintln!("[TRR] uniform failed: {}", err);
+                0
+            }
+        },
+        HammerMode::Frequency => {
+            match TargetRowRefresh::run_frequency_biased(&bank_rows, &cfg, 64, cfg.hammer_rounds) {
+                Ok(report) => {
+                    TargetRowRefresh::print_report(&report, "FREQUENCY-BIASED HAMMER RESULT");
+                    report.flips.len()
                 }
-            } else {
-                let mut table = BoxTable::new(
-                    &format!(
-                        "AVAILABLE ROW SPACINGS (requested with row_spacing [{}] not found)",
-                        cli.row_spacing
-                    ),
-                    ["Row Spacing", "Triples"],
-                );
-                for (spacing, count) in &available {
-                    table.add_row([spacing.to_string(), count.to_string()]);
+                Err(err) => {
+                    eprintln!("[TRR] frequency failed: {}", err);
+                    0
                 }
-                table.render();
             }
         }
-        Err(e) => eprintln!("[WARN] Row mapping failed: {}", e),
-    }
+        HammerMode::Sweep => {
+            let sides = [2, 4, 8, 16, 32];
+            match TargetRowRefresh::run_many_sided_sweep(&bank_rows, &cfg, &sides) {
+                Ok(trials) => {
+                    TargetRowRefresh::print_sweep_summary(&trials);
+                    trials.iter().map(|t| t.report.flips.len()).sum()
+                }
+                Err(err) => {
+                    eprintln!("[TRR] sweep failed: {}", err);
+                    0
+                }
+            }
+        }
+        HammerMode::All => match TargetRowRefresh::run_all(&bank_rows, &cfg, true) {
+            Ok(reports) => {
+                let total: usize = reports.iter().map(|r| r.flips.len()).sum();
+                println!("[ALL] Finished {} techniques | total flips = {}", reports.len(), total);
+                total
+            }
+            Err(err) => {
+                eprintln!("[TRR] all-mode failed: {}", err);
+                0
+            }
+        },
+    };
 
-    let row_gate =
-        evaluate_row_mapping_gate(rows_collected, rows_per_bank, spacing_available, aggressor_count, victim_count);
-
-    print_scorecard(&[
-        kde_gate,
-        clustering_gate,
-        xor_basis_gate,
-        verify_gate,
-        layout_gate,
-        row_gate,
-    ]);
-
-    if victim_count == 0 {
-        return Err("Aborting pipeline: No Victim row found!".into());
+    if flips == 0 {
+        println!("[INFO] No bit flips observed on this run.");
     }
     println!();
 
-    Ok(())
+    (rows_collected, flips, true)
+}
+
+fn print_final_report(rows: &[PhaseSummary]) {
+    let mut table = BoxTable::new(
+        "4-PHASE PIPELINE FINAL REPORT",
+        ["Status", "Phase", "Primary Metric", "Secondary Metric"],
+    );
+
+    for r in rows {
+        table.add_row([
+            r.status.colored_badge(),
+            r.phase.to_string(),
+            r.primary.clone(),
+            r.secondary.clone(),
+        ]);
+    }
+
+    table.render();
+    println!();
 }

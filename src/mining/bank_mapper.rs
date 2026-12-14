@@ -1,12 +1,12 @@
 use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
-use crate::mining::bank_discovery::BankAddress;
+use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_function::BankAddressFunctions;
 use crate::ui::box_table::BoxTable;
 
 pub struct BankSignatureBucket {
     pub signature: usize,
-    pub addresses: Vec<BankAddress>,
+    pub addresses: Vec<Address>,
 }
 
 pub struct BankMapper;
@@ -41,10 +41,10 @@ impl BankMapper {
             let sig = functions.bank_signature(phys_addr);
 
             if buckets[sig].addresses.len() < max_per_bucket {
-                buckets[sig].addresses.push(BankAddress {
-                    virt_addr: unsafe { base_ptr.add(offset) },
-                    phys_addr,
-                    offset,
+                buckets[sig].addresses.push(Address {
+                    virtual_addr: unsafe { base_ptr.add(offset) },
+                    physical_addr: phys_addr,
+                    page_offset: offset,
                 });
             }
             offset += stride_bytes;
@@ -74,9 +74,9 @@ impl BankMapper {
 
             let (first_virt, first_phys, offset_span) = match (bucket.addresses.first(), bucket.addresses.last()) {
                 (Some(first), Some(last)) => (
-                    format!("{:#016x}", first.virt_addr as usize),
-                    format!("{:#018x}", first.phys_addr),
-                    format!("{:#x} .. {:#x}", first.offset, last.offset),
+                    format!("{:#016x}", first.virtual_addr as usize),
+                    format!("{:#018x}", first.physical_addr),
+                    format!("{:#x} .. {:#x}", first.page_offset, last.page_offset),
                 ),
                 _ => (String::from("-"), String::from("-"), String::from("empty")),
             };
