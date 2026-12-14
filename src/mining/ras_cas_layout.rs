@@ -515,7 +515,6 @@ mod tests {
     use super::*;
 
     fn sample_bank_fns() -> BankAddressFunctions {
-        // Mirrors the 4 XOR masks observed in your logs
         BankAddressFunctions {
             xor_masks: vec![0x0000_3000, 0x0222_8000, 0x0445_0000, 0x1110_4000],
         }
@@ -589,18 +588,18 @@ mod tests {
     #[test]
     fn evaluate_detects_non_contiguous_row_mask() {
         let layout = RasCasLayout {
-            row_mask: (1u64 << 14) | (1u64 << 16), // gap at bit 15
-            row_shift: 14,
+            row_mask: (1u64 << 12) | (1u64 << 16), // gap at bit 15
+            row_shift: 12,
             column_mask: 0x0000_0000_0000_3FC0,
         };
 
         let results = vec![BitProbeResult {
             probe: SameBankProbe {
-                target_bit: 14,
+                target_bit: 12,
                 anchor_bank: 0,
                 foreign_bank: 1,
                 cancel_bits: vec![],
-                delta_mask: 1u64 << 14,
+                delta_mask: 1u64 << 12,
                 probed_bank: 0,
             },
             role: BitRole::Row,
@@ -609,7 +608,7 @@ mod tests {
         let score = layout.evaluate(&results);
         assert!(!score.is_contiguous);
         assert!(!score.passed);
-        assert_eq!(score.ras_start_bit, 14);
+        assert_eq!(score.ras_start_bit, 12);
         assert_eq!(score.ras_end_bit, 16);
     }
 }

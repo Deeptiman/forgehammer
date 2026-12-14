@@ -160,6 +160,53 @@ fn run() -> Result<(), String> {
     let pools = BankAddressFunctions::get_bank_pools(&buffer, &address_functions, 64, cli.targets_per_bank)?;
     print_bank_pools(&pools, &address_functions, cli.targets_per_bank);
 
+    let anchor = &pools[0].addresses[0];
+    let (layout, layout_score) = unsafe {
+        RasCasLayout::isolate(
+            &buffer,
+            anchor,
+            &address_functions,
+            discovery_cfg.threshold_cycles,
+            cli.drama_rounds,
+            cli.max_address_bit,
+            cli.verbose,
+        )?
+    };
+
+    let sample = pools[0].addresses.last().unwrap_or(anchor);
+    let coords = layout.decode(sample.physical_addr, &address_functions);
+    let summary_ui = BoxPrinter::new(89);
+    summary_ui.header("DRAM BANK MASKS AND SAMPLE ADDRESS DECODER");
+    summary_ui.row("Bank XOR Masks", &format!("{}", address_functions.xor_masks.len()));
+    let ras_end = if layout.row_mask != 0 {
+        63 - layout.row_mask.leading_zeros()
+    } else {
+        layout.row_shift
+    };
+    let cas_end = layout.row_shift.saturating_sub(1);
+
+    summary_ui.row(
+        "RAS (Row) Mask",
+        &format!("{:#010x} (bits {}..{})", layout.row_mask, layout.row_shift, ras_end),
+    );
+    summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
+    summary_ui.row(
+        "CAS (Col) Mask",
+        &format!("{:#010x} (bits 6..{})", layout.column_mask, cas_end),
+    );
+    summary_ui.divider();
+    summary_ui.row("Sample Phys Address", &format!("0x{:012x}", sample.physical_addr));
+    summary_ui.row("  |- Bank ID", &format!("B{:02} (dec {})", coords.bank, coords.bank));
+    summary_ui.row("  |- RAS Row", &format!("{:#06x} (row {})", coords.row, coords.row));
+    summary_ui.row("  |- CAS Column", &format!("{:#05x} (col {})", coords.column, coords.column));
+    summary_ui.row("  |- Cache-Line Offset", &format!("{} / 64 B (bits 0..5)", coords.byte_offset));
+    summary_ui.footer();
+
+    let layout_gate = evaluate_layout_gate(&layout_score);
+    if !layout_gate.is_ok() {
+        return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
+    }
+
     let gate = verify_bank_leakage(
         &address_functions,
         &pool_report.pools,
