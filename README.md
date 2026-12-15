@@ -26,6 +26,28 @@ and does Rowhammer tests.
 you own or have explicit permission to test. Do not run memory hammering on production, shared, or unauthorized systems, 
 as heavy memory stress can cause instability, crashes, or data corruption.
 
+## Test Bench Setup
+
+`forgehammer` is developed and validated on a dedicated bare-metal Linux test bench hardware.
+
+### 1. Normal Room Temperature
+
+![Test Bench Setup at Normal Room Temperature](docs/row-hammer-setup%20(normal-room-temperature).jpg)
+
+* **Processor:** AMD Ryzen 5 5600
+* **Motherboard:** MSI PRO B550M-P (AMD m-ATX)
+* **Power Supply:** Gigabyte GP-P550B 550W ATX
+* **Target Memory Module:** [SK Hynix 8GB DDR4-2666MHz (288-Pin) UDIMM (`HMA81GU6CJR8N-VK`, 1.2V)](https://gzhls.at/blob/ldb/c/b/9/6/5a90100157a57181b766fe27b04f6412ff11.pdf)
+* **Airflow / ESD Note:** ESD foam is placed in front of the CPU cooler fan to block the airflow for controlled idle thermal testing. 
+
+### 2. Elevated Temperature Testing (~60°C – ~85°C)
+
+![Test Bench Setup at Elevated Temperature](docs/row-hammer-setup%20(temperature-controller).jpg)
+
+* **Thermal Load & Instrumentation:** Target [SK Hynix 8GB DDR4-2666MHz (288-Pin) UDIMM (`HMA81GU6CJR8N-VK`, 1.2V)](https://gzhls.at/blob/ldb/c/b/9/6/5a90100157a57181b766fe27b04f6412ff11.pdf) DDR4 DIMM wrapped with a heating pad and Kapton tape, paired with a digital probe (`82.2°C` shown within a `~60°C ... ~85°C` calibration window) and an **[XH-W1219 12V Digital Temperature Controller](https://robu.in/product/redgreen-12v-digital-temperature-controller-module-w-ntc-waterproof-temperature-sensor/)**.
+* **Purpose:** Evaluates how elevated temperatures affect charge retention, Target Row Refresh (TRR) behavior, and hammering outcomes relative to room-temperature runs.
+* **Safety & Responsible Use:** Perform high-temperature and Rowhammer/TRR experiments only on dedicated research hardware you own or are authorized to test, monitor temperatures closely, keep probes clear of exposed conductive paths, and never leave heated or stressed test setups unattended.
+
 
 ## Architecture: The 4-Phase Pipeline
 
