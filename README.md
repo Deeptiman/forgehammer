@@ -20,7 +20,7 @@ and does Rowhammer tests.
 
 ## Responsible Use & Disclaimer
 
-**⚠️ CAUTION: This tool is intended strictly for authorized hardware research, memory architecture study**
+**⚠️ CAUTION: This tool is intended strictly for authorized hardware research and memory architecture study**
 
 `forgehammer` is developed for educational, academic, and authorized hardware security research on systems and memory modules 
 you own or have explicit permission to test. Do not run memory hammering on production, shared, or unauthorized systems, 
@@ -28,7 +28,7 @@ as heavy memory stress can cause instability, crashes, or data corruption.
 
 ## Test Bench Setup
 
-`forgehammer` is developed and validated on a dedicated bare-metal Linux test bench hardware.
+`forgehammer` is developed and validated on dedicated bare-metal Linux test-bench hardware.
 
 ### 1. Normal Room Temperature
 
@@ -44,7 +44,7 @@ as heavy memory stress can cause instability, crashes, or data corruption.
 
 ![Test Bench Setup at Elevated Temperature](docs/row-hammer-setup%20(temperature-controller).jpeg)
 
-* **Thermal Load & Instrumentation:** Target [SK Hynix 8GB DDR4-2666MHz (288-Pin) UDIMM (`HMA81GU6CJR8N-VK`, 1.2V)](https://gzhls.at/blob/ldb/c/b/9/6/5a90100157a57181b766fe27b04f6412ff11.pdf) DDR4 DIMM wrapped with a heating pad and Kapton tape, paired with a digital probe (`82.2°C` shown within a `~60°C ... ~85°C` calibration window) and an **[XH-W1219 12V Digital Temperature Controller](https://robu.in/product/redgreen-12v-digital-temperature-controller-module-w-ntc-waterproof-temperature-sensor/)**.
+* **Thermal Load & Instrumentation:** Target [SK Hynix 8GB DDR4-2666MHz (288-Pin) UDIMM (`HMA81GU6CJR8N-VK`, 1.2V)](https://gzhls.at/blob/ldb/c/b/9/6/5a90100157a57181b766fe27b04f6412ff11.pdf) DDR4 DIMM wrapped with a heating pad and Kapton tape, paired with a digital probe (`82.2°C` shown within a `~60°C ... ~85°C` calibration window) and **[XH-W1219 12V Digital Temperature Controller](https://robu.in/product/redgreen-12v-digital-temperature-controller-module-w-ntc-waterproof-temperature-sensor/)**.
 * **Purpose:** Evaluates how elevated temperatures affect charge retention, Target Row Refresh (TRR) behavior, and hammering outcomes relative to room-temperature runs.
 * **Safety & Responsible Use:** Perform high-temperature and Rowhammer/TRR experiments only on dedicated research hardware you own or are authorized to test, monitor temperatures closely, keep probes clear of exposed conductive paths, and never leave heated or stressed test setups unattended.
 
@@ -101,13 +101,13 @@ done
     - Isolates the RAS/CAS bit layout (`RasCasLayout::isolate`) up to `--max-bit`, checks bank leakage (`verify_bank_leakage`), and maps same-bank rows via `RowMapper::collect_bank_rows`.
 
 4. `Phase-4: TRR, Hammering`
-    - Selects `--target-bank` to the discovered bank count and builds `TrrConfig` (scaling hammer rounds by `--memory-type`: `1x` for `ddr3`/`ddr4`, `2x` for `ddr5` via `saturating_mul`, while keeping bank XOR and RAS/CAS discovery dynamic).
-    - Runs hammering across `--hammer-mode`, `--sides`, `--row-spacing`, `--fence-policy`, and `--hammer-rounds` or `--time-limit`, reporting throughput and observed bit flips.
+   - Validates `--target-bank` against the discovered bank count and builds `TrrConfig` (scaling hammer rounds by `--memory-type`: `1x` for DDR3/DDR4, `2x` for DDR5 via `saturating_mul`).
+   - Executes controlled hammering across `--hammer-mode`, `--sides`, `--row-spacing`, `--fence-policy`, and `--hammer-rounds` (or `--time-limit`).
 
 ## Prerequisites (Linux, Privileges & Hugepages)
 
 - OS: Linux (x86_64 hardware research test bench).
-- Privileges: Reading physical frame numbers from `/proc/self/pagemap` requires `CAP_SYS_ADMIN` or `root` (`sudo`). Unprivileged runs will fail pagemap/PFN resolution.
+- Privileges: Reading physical frame numbers from `/proc/self/pagemap` requires `CAP_SYS_ADMIN` or `root` (`sudo`). Unprivileged runs will fail to resolve pagemap/PFN.
 - Hugepages / Memory Setup:
     - `--mode 1gb`: reserve 1 GB hugepages in the kernel before running (via `/sys/kernel/mm/hugepages/.../nr_hugepages` or kernel hugepage parameters).
     - `--mode 2mb` or `--mode thp`: ensure 2 MB hugepages or Transparent Huge Pages are available on your test bench.
