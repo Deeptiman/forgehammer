@@ -102,7 +102,7 @@ done
 
 4. `Phase-4: TRR, Hammering`
    - Validates `--target-bank` against the discovered bank count and builds `TrrConfig` (scaling hammer rounds by `--memory-type`: `1x` for DDR3/DDR4, `2x` for DDR5 via `saturating_mul`).
-   - Executes controlled hammering across `--hammer-mode`, `--sides`, `--row-spacing`, `--fence-policy`, and `--hammer-rounds` (or `--time-limit`).
+   - Executes controlled hammering using `--hammer-mode`, `--sides`, `--row-spacing`, `--fence-policy`, and `--hammer-rounds` (or `--time-limit`).
 
 ## Prerequisites (Linux, Privileges & Hugepages)
 
