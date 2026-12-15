@@ -48,6 +48,40 @@ as heavy memory stress can cause instability, crashes, or data corruption.
 * **Purpose:** Evaluates how elevated temperatures affect charge retention, Target Row Refresh (TRR) behavior, and hammering outcomes relative to room-temperature runs.
 * **Safety & Responsible Use:** Perform high-temperature and Rowhammer/TRR experiments only on dedicated research hardware you own or are authorized to test, monitor temperatures closely, keep probes clear of exposed conductive paths, and never leave heated or stressed test setups unattended.
 
+### 3. Boot-Time Kernel Parameters & Pre-Run Bench Script
+For persistent 1 GB hugepage reservation at boot and reduced timing jitter on a dedicated Linux test bench, configure `/etc/default/grub` and run [`prep_bench.sh`](scripts/prep_bench.sh) before starting `forgehammer`.
+
+#### GRUB Configuration (`/etc/default/grub`)
+
+Update `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`:
+
+```ini
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash default_hugepagesz=1G hugepagesz=1G hugepages=2 mitigations=off transparent_hugepage=never processor.max_cstate=1 intel_idle.max_cstate=0"
+```
+
+Regenerate the GRUB configuration and reboot to apply the kernel parameters:
+
+```bash
+sudo update-grub
+sudo reboot
+```
+
+Expected `update-grub` output:
+
+```text
+Sourcing file `/etc/default/grub'
+Generating grub configuration file ...
+Found linux image: /boot/vmlinuz-7.0.0-44-generic
+Found initrd image: /boot/initrd.img-7.0.0-44-generic
+Found linux image: /boot/vmlinuz-7.0.0-43-generic
+Found initrd image: /boot/initrd.img-7.0.0-43-generic
+Found memtest86+ 64bit EFI image: /boot/memtest86+x64.efi
+Warning: os-prober will not be executed to detect other bootable partitions.
+Systems on them will not be added to the GRUB boot configuration.
+Check GRUB_DISABLE_OS_PROBER documentation entry.
+Adding boot menu entry for UEFI Firmware Settings ...
+done
+```
 
 ## Architecture: The 4-Phase Pipeline
 
