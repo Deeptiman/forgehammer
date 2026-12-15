@@ -32,7 +32,7 @@ as heavy memory stress can cause instability, crashes, or data corruption.
 
 ### 1. Normal Room Temperature
 
-![Test Bench Setup at Normal Room Temperature](docs/row-hammer-setup%20(normal-room-temperature).jpg)
+![Test Bench Setup at Normal Room Temperature](docs/row-hammer-setup%20(normal-room-temperature).jpeg)
 
 * **Processor:** AMD Ryzen 5 5600
 * **Motherboard:** MSI PRO B550M-P (AMD m-ATX)
@@ -42,7 +42,7 @@ as heavy memory stress can cause instability, crashes, or data corruption.
 
 ### 2. Elevated Temperature Testing (~60°C – ~85°C)
 
-![Test Bench Setup at Elevated Temperature](docs/row-hammer-setup%20(temperature-controller).jpg)
+![Test Bench Setup at Elevated Temperature](docs/row-hammer-setup%20(temperature-controller).jpeg)
 
 * **Thermal Load & Instrumentation:** Target [SK Hynix 8GB DDR4-2666MHz (288-Pin) UDIMM (`HMA81GU6CJR8N-VK`, 1.2V)](https://gzhls.at/blob/ldb/c/b/9/6/5a90100157a57181b766fe27b04f6412ff11.pdf) DDR4 DIMM wrapped with a heating pad and Kapton tape, paired with a digital probe (`82.2°C` shown within a `~60°C ... ~85°C` calibration window) and an **[XH-W1219 12V Digital Temperature Controller](https://robu.in/product/redgreen-12v-digital-temperature-controller-module-w-ntc-waterproof-temperature-sensor/)**.
 * **Purpose:** Evaluates how elevated temperatures affect charge retention, Target Row Refresh (TRR) behavior, and hammering outcomes relative to room-temperature runs.
