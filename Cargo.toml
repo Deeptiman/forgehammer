@@ -1,6 +1,6 @@
 [package]
 name = "forgehammer"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 readme = "README.md"
 description = "Linux DRAM address-mapping, bank XOR discovery, RAS/CAS layout isolation, and TRR hammering tool"
