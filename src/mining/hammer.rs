@@ -17,10 +17,11 @@ pub enum FencePolicy {
 pub struct Hammer;
 
 impl Hammer {
-    /// Force aggressor lines out of cache before a measured hammer.
+    /// Reads each address and evicts its cache line before a measured hammer.
     ///
     /// # Safety
-    /// Pointers must be valid and mapped.
+    /// - Every pointer in `addrs` must be non-null, readable, and point to resident mapped memory.
+    /// - The host CPU must support `clflushopt`.
     pub unsafe fn warm_up_flush(addrs: &[*const u8]) {
         for &ptr in addrs {
             unsafe {

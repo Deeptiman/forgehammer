@@ -1,7 +1,6 @@
 pub mod address_pair_sampling;
 pub mod bank_function;
 pub mod bank_leakage_threshold;
-pub mod bank_mapper;
 pub mod bank_pool;
 pub mod bitflip;
 pub mod hammer;

@@ -1,6 +1,6 @@
 use std::arch::x86_64::{_mm_clflushopt, _mm_lfence, _mm_sfence, _rdtsc};
 
-/// Computes the median of a non-empty `u64` slice without mutating the caller's order.
+/// Computes the median of a non-empty `u64` slice without modifying the input slice.
 fn median_u64(samples: &[u64]) -> u64 {
     debug_assert!(!samples.is_empty());
     let mut sorted = samples.to_vec();
@@ -13,12 +13,13 @@ fn median_u64(samples: &[u64]) -> u64 {
     }
 }
 
-/// Measures average cycles per alternating pair access/flush over `rounds`.
+/// Measures average CPU cycles per alternating `(ptr_a, ptr_b)` read+flush iteration over `rounds`.
+///
+/// Returns `0` if `rounds == 0`.
 ///
 /// # Safety
-/// Both `ptr_a` and `ptr_b` must be non-null, readable, aligned to cache lines as intended,
-/// and point to resident mapped memory supporting `read_volatile`, `_mm_clflushopt`,
-/// `_mm_sfence`, and `_mm_lfence` without faulting.
+/// - `ptr_a` and `ptr_b` must be non-null, readable, and point to resident mapped memory so `read_volatile` and cache-line flushes do not fault.
+/// - The host CPU must support the `clflushopt`, `sfence`, `lfence`, and `rdtsc` instructions.
 #[inline]
 pub unsafe fn measure_alternating_latency(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> u64 {
     if rounds == 0 {
@@ -46,11 +47,13 @@ pub unsafe fn measure_alternating_latency(ptr_a: *const u8, ptr_b: *const u8, ro
     }
 }
 
-/// Collects `N` latency samples and returns their median to suppress both
-/// downward cache/TLB shortcutting and upward interrupt jitter.
+/// Collects `N` raw latency samples from [`measure_alternating_latency`] for `(ptr_a, ptr_b)`.
+///
+/// Callers typically pass the returned array to [`median_u64`] to filter out cache/TLB hits
+/// (low spikes) and interrupt delays (high spikes).
 ///
 /// # Safety
-/// Same pointer and memory residency requirements as [`measure_alternating_latency`].
+/// Same pointer, residency, and CPU feature requirements as [`measure_alternating_latency`].
 #[inline]
 pub unsafe fn measure_clean_pair_samples<const N: usize>(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> [u64; N] {
     let mut samples = [0u64; N];
@@ -60,21 +63,24 @@ pub unsafe fn measure_clean_pair_samples<const N: usize>(ptr_a: *const u8, ptr_b
     samples
 }
 
-/// Returns the median latency across 3 alternating measurements for `(ptr_a, ptr_b)`.
+/// Measures `(ptr_a, ptr_b)` 3 times via [`measure_clean_pair_samples`] and returns the median
+/// cycles per iteration.
 ///
 /// # Safety
-/// Same pointer and memory residency requirements as [`measure_alternating_latency`].
+/// Same pointer, residency, and CPU feature requirements as [`measure_alternating_latency`].
 #[inline]
 pub unsafe fn measure_clean_pair(ptr_a: *const u8, ptr_b: *const u8, rounds: u64) -> u64 {
     let samples = unsafe { measure_clean_pair_samples::<3>(ptr_a, ptr_b, rounds) };
     median_u64(&samples)
 }
 
-/// Classifies `(anchor_ptr, target_ptr)` as a row conflict if the median of 5 clean
-/// measurements exceeds `tau`.
+/// Returns `true` if `(anchor_ptr, target_ptr)` behaves as a same-bank row conflict.
+///
+/// Collects 5 samples via [`measure_clean_pair_samples`] and compares their median against the
+/// cycle latency threshold `tau`.
 ///
 /// # Safety
-/// Same pointer and memory residency requirements as [`measure_alternating_latency`].
+/// Same pointer, residency, and CPU feature requirements as [`measure_alternating_latency`].
 pub unsafe fn is_row_conflict(anchor_ptr: *const u8, target_ptr: *const u8, tau: u64, rounds: u64) -> bool {
     let samples = unsafe { measure_clean_pair_samples::<5>(anchor_ptr, target_ptr, rounds) };
     median_u64(&samples) > tau
