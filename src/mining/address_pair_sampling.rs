@@ -7,9 +7,13 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 const CACHE_LINE_BYTES: usize = 64;
-pub const DEFAULT_PHASE1_THRESHOLD_CYCLES: u64 = 750;
-const MIN_CONFLICT_PCT: f64 = 4.0;
-const MAX_CONFLICT_PCT: f64 = 35.0;
+#[cfg(not(target_arch = "riscv32"))]
+pub const EXPECTED_ROW_CONFLICT_LATENCY_CYCLES: u64 = 950;
+#[cfg(target_arch = "riscv32")]
+pub const EXPECTED_ROW_CONFLICT_LATENCY_CYCLES: u64 = 3838;
+
+const MIN_CONFLICT_PERCENTAGE: f64 = 4.0;
+const MAX_CONFLICT_PERCENTAGE: f64 = 35.0;
 const MIN_CONFLICT_FLOOR: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +47,7 @@ impl Default for AddressPairSamplingConfig {
         Self {
             sample_pairs: 512,
             rounds: 100,
-            threshold_cycles: DEFAULT_PHASE1_THRESHOLD_CYCLES,
+            threshold_cycles: EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
             min_conflict_pairs: MIN_CONFLICT_FLOOR,
             verbose: false,
         }
@@ -85,6 +89,20 @@ impl AddressPfnCache {
             return Err("Slab smaller than one OS page.".into());
         }
 
+        // Check if base_vaddr is backed by a registered ReservedMem (/dev/mem) slab.
+        if let Some((vbase, pbase, size)) = PageMapInspector::reserved_memory_range()
+            && base_vaddr >= vbase
+            && base_vaddr + slab_bytes as u64 <= vbase + size
+        {
+            let start_phys = pbase + (base_vaddr - vbase);
+            let page_mask = !((page_size as u64) - 1);
+            let phys_bases = (0..total_pages)
+                .map(|idx| (start_phys + (idx * page_size) as u64) & page_mask)
+                .collect();
+            return Ok(Self { page_size, phys_bases });
+        }
+
+        // Existing /proc/self/pagemap path stays as-is for THP / 2MB / 1GB:
         let _ = PageMapInspector::virtual_to_physical(base_vaddr)?;
 
         let mut file =
@@ -132,7 +150,11 @@ impl AddressPfnCache {
 pub struct AddressPairSamplingEngine;
 
 impl AddressPairSamplingEngine {
-    pub fn verify_residency(base_vaddr: u64) -> Result<(), String> {
+    pub fn verify_residency(buffer: &HugePageBuffer) -> Result<(), String> {
+        if buffer.phys_base().is_some() {
+            return Ok(());
+        }
+        let base_vaddr = buffer.virtual_addr();
         let cfg = PageMapConfig::default();
         let raw = PageMapInspector::read_raw_entry(base_vaddr, &cfg)?;
         let info = PageMapFrameInfo::decode(base_vaddr, raw, &cfg);
@@ -150,11 +172,11 @@ impl AddressPairSamplingEngine {
             return (0, 0);
         }
         let n = total_sampled as f64;
-        let pct_min = ((n * (MIN_CONFLICT_PCT / 100.0)).ceil() as usize).max(1);
+        let pct_min = ((n * (MIN_CONFLICT_PERCENTAGE / 100.0)).ceil() as usize).max(1);
         let min_bound = pct_min
             .max(MIN_CONFLICT_FLOOR.min(cfg.min_conflict_pairs))
             .min(total_sampled);
-        let max_bound = ((n * (MAX_CONFLICT_PCT / 100.0)).floor() as usize).max(min_bound);
+        let max_bound = ((n * (MAX_CONFLICT_PERCENTAGE / 100.0)).floor() as usize).max(min_bound);
         (min_bound, max_bound)
     }
 
@@ -223,7 +245,7 @@ impl AddressPairSamplingEngine {
             return Err("Phase-1 sample_pairs must be greater than 0.".into());
         }
 
-        Self::verify_residency(base_vaddr)?;
+        Self::verify_residency(buffer)?;
 
         let pm_cfg = PageMapConfig::default();
         let pfn_cache = AddressPfnCache::load(base_vaddr, size_bytes, &pm_cfg)?;
@@ -275,7 +297,6 @@ impl AddressPairSamplingEngine {
         let passed = Self::evaluate_pass(conflict_count, total_sampled, &config);
 
         let report = AddressPairLatencyReport {
-            // Missing field in `AddressPairLatencyReport` initializer: `pfn_cache` [E0063]
             threshold_cycles: config.threshold_cycles,
             total_sampled,
             conflict_count,

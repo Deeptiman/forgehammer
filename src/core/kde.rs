@@ -1,4 +1,4 @@
-use crate::mining::address_pair_sampling::AddressSample;
+use crate::mining::address_pair_sampling::{AddressSample, EXPECTED_ROW_CONFLICT_LATENCY_CYCLES};
 use crate::ui::box_printer::BoxPrinter;
 use crate::ui::box_table::BoxTable;
 use std::f64::consts::PI;
@@ -17,7 +17,10 @@ impl Default for KdeConfig {
         Self {
             grid_step: 2.0,
             min_bandwidth: 3.0,
-            max_value_cutoff: 2000.0,
+            #[cfg(not(target_arch = "riscv32"))]
+            max_value_cutoff: 2_000.0,
+            #[cfg(target_arch = "riscv32")]
+            max_value_cutoff: 20_000.0,
             bandwidth_scale: 0.55,
             min_regime_separation: 60.0,
         }
@@ -57,19 +60,22 @@ impl SampleQuantiles {
         }
         let mut sorted = values.to_vec();
         sorted.sort_by(|a, b| a.total_cmp(b));
+        Some(Self::from_sorted(&sorted))
+    }
 
+    pub fn from_sorted(sorted: &[f64]) -> Self {
         let at = |q: f64| -> f64 {
             let idx = (((sorted.len() - 1) as f64) * q).round() as usize;
             sorted[idx.min(sorted.len() - 1)]
         };
 
-        Some(Self {
+        Self {
             q10: at(0.10),
             q25: at(0.25),
             q50: at(0.50),
             q75: at(0.75),
             q90: at(0.90),
-        })
+        }
     }
 }
 
@@ -95,6 +101,22 @@ impl KdeElector {
         Self { config }
     }
 
+    fn filter_samples(&self, values: &[u64]) -> Vec<f64> {
+        let bounded: Vec<f64> = values
+            .iter()
+            .copied()
+            .filter(|&v| v > 0 && (v as f64) <= self.config.max_value_cutoff)
+            .map(|v| v as f64)
+            .collect();
+
+        // Never drop the entire distribution when live cycles exceed max_value_cutoff.
+        if bounded.len() >= 10 {
+            return bounded;
+        }
+
+        values.iter().copied().filter(|&v| v > 0).map(|v| v as f64).collect()
+    }
+
     pub fn silverman_bandwidth(&self, values: &[f64]) -> f64 {
         let n = values.len();
         if n <= 1 {
@@ -108,9 +130,8 @@ impl KdeElector {
 
         let mut sorted = values.to_vec();
         sorted.sort_by(|a, b| a.total_cmp(b));
-        let q1_idx = ((n - 1) as f64 * 0.25).round() as usize;
-        let q3_idx = ((n - 1) as f64 * 0.75).round() as usize;
-        let iqr = sorted[q3_idx.min(n - 1)] - sorted[q1_idx.min(n - 1)];
+        let q = SampleQuantiles::from_sorted(&sorted);
+        let iqr = q.q75 - q.q25;
 
         let scale = if iqr > 0.0 { std_dev.min(iqr / 1.34) } else { std_dev };
         let bandwidth = self.config.bandwidth_scale * 1.06 * scale * nf.powf(-0.2);
@@ -138,7 +159,10 @@ impl KdeElector {
 
     fn quantile_prior_cutoff(sorted: &[f64], quantile: f64) -> u64 {
         if sorted.is_empty() {
-            return 800;
+            #[cfg(not(target_arch = "riscv32"))]
+            return EXPECTED_ROW_CONFLICT_LATENCY_CYCLES;
+            #[cfg(target_arch = "riscv32")]
+            return EXPECTED_ROW_CONFLICT_LATENCY_CYCLES;
         }
         let idx = (((sorted.len() - 1) as f64) * quantile).round() as usize;
         sorted[idx.min(sorted.len() - 1)].max(0.0) as u64
@@ -147,15 +171,13 @@ impl KdeElector {
     /// Estimates a bimodal separation cutoff across 1D scalar observations:
     /// `(election_cutoff, baseline_mode, contention_mode, bandwidth, used_quantile_prior)`.
     pub fn find_separation_cutoff(&self, values: &[u64]) -> (u64, f64, f64, f64, bool) {
-        let filtered: Vec<f64> = values
-            .iter()
-            .copied()
-            .filter(|&v| v > 0 && (v as f64) <= self.config.max_value_cutoff)
-            .map(|v| v as f64)
-            .collect();
+        let filtered = self.filter_samples(values);
 
         if filtered.len() < 10 {
+            #[cfg(not(target_arch = "riscv32"))]
             return (800, 715.0, 927.0, self.config.min_bandwidth, true);
+            #[cfg(target_arch = "riscv32")]
+            return (2575, 2519.0, 2603.0, self.config.min_bandwidth, true);
         }
 
         let mut sorted = filtered.clone();
@@ -163,6 +185,11 @@ impl KdeElector {
         let min_val = sorted[0];
         let max_val = sorted[sorted.len() - 1];
         let bandwidth = self.silverman_bandwidth(&filtered);
+
+        let fallback = |base_mode: f64, contention_mode: f64| -> (u64, f64, f64, f64, bool) {
+            let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
+            (cutoff, base_mode, contention_mode, bandwidth, true)
+        };
 
         if (max_val - min_val) <= f64::EPSILON {
             return (max_val as u64, min_val, max_val, bandwidth, true);
@@ -179,25 +206,20 @@ impl KdeElector {
         }
 
         if pdf_y.len() < 3 {
-            let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
-            return (cutoff, min_val, max_val, bandwidth, true);
+            return fallback(min_val, max_val);
         }
 
-        let mut peaks: Vec<(f64, f64)> = Vec::new();
-        for i in 1..(pdf_y.len() - 1) {
-            if pdf_y[i] > pdf_y[i - 1] && pdf_y[i] > pdf_y[i + 1] {
-                peaks.push((grid_x[i], pdf_y[i]));
-            }
-        }
+        let peaks: Vec<(f64, f64)> = (1..(pdf_y.len() - 1))
+            .filter(|&i| pdf_y[i] > pdf_y[i - 1] && pdf_y[i] > pdf_y[i + 1])
+            .map(|i| (grid_x[i], pdf_y[i]))
+            .collect();
 
         if peaks.len() < 2 {
-            let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
-            return (cutoff, min_val, max_val, bandwidth, true);
+            return fallback(min_val, max_val);
         }
 
         let Some(&(baseline_mode, _)) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
-            let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
-            return (cutoff, min_val, max_val, bandwidth, true);
+            return fallback(min_val, max_val);
         };
 
         let Some(&(contention_mode, _)) = peaks
@@ -205,14 +227,8 @@ impl KdeElector {
             .filter(|&&(px, _)| px > baseline_mode + self.config.min_regime_separation)
             .max_by(|a, b| a.1.total_cmp(&b.1))
         else {
-            let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
-            return (cutoff, baseline_mode, max_val, bandwidth, true);
+            return fallback(baseline_mode, max_val);
         };
-
-        if contention_mode <= baseline_mode {
-            let cutoff = Self::quantile_prior_cutoff(&sorted, 0.90);
-            return (cutoff, baseline_mode, max_val, bandwidth, true);
-        }
 
         let mut min_density_x = (baseline_mode + contention_mode) * 0.5;
         let mut min_density = f64::INFINITY;
@@ -243,7 +259,12 @@ impl KdeElector {
             .max(12)
             .min(total_ballots);
 
-        let (verdict, verdict_reason) = if total_ballots == 0 || elected_candidates < 8 || ratio > 0.45 {
+        #[cfg(target_arch = "x86_64")]
+        let min_hard_elected = 8;
+        #[cfg(target_arch = "riscv32")]
+        let min_hard_elected = 4;
+
+        let (verdict, verdict_reason) = if total_ballots == 0 || elected_candidates < min_hard_elected || ratio > 0.45 {
             (
                 KdeElectPhaseVerdict::Failed,
                 if elected_candidates < 8 {

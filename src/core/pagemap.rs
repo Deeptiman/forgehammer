@@ -1,9 +1,13 @@
 use crate::core::memory::HugePageBuffer;
 use crate::ui::box_table::BoxTable;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::Mutex;
+
+// Stores (virt_base, phys_base, size_bytes) for the active ReservedMem slab.
+static RESERVED_MEMORY_RANGE: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
+const RESERVED_MEMORY_FORGEHAMMER_BASE: u64 = 0x4400_0000;
+const RESERVED_MEMORY_FORGEHAMMER_SIZE: u64 = 0x0200_0000; // 32 MB (forgehammer@44000000)
 
 #[derive(Debug, Clone, Copy)]
 pub struct PageMapConfig {
@@ -112,6 +116,41 @@ impl PageMapInspector {
 
         let base_virt = virtual_addr;
         let end_virt = virtual_addr + (size_bytes as u64) - 1;
+
+        // Direct path for /dev/mem reserved physical memory (bypasses pagemap PFN=0 masking)
+        if let Some(phys_base) = huge_page_buffer.phys_base() {
+            let len = huge_page_buffer.size() as u64;
+            if phys_base == RESERVED_MEMORY_FORGEHAMMER_BASE && len <= RESERVED_MEMORY_FORGEHAMMER_SIZE {
+                let phys_end = phys_base + (size_bytes as u64) - 1;
+                let pfn_start = phys_base / config.page_size;
+                let pfn_end = phys_end / config.page_size;
+
+                let mut summary_table =
+                    BoxTable::new("PHYSICAL MEMORY RANGE SUMMARY (RESERVED /dev/mem)", ["Metric", "Range / Value"]);
+                summary_table.add_row([
+                    "Virtual Slab Range",
+                    &format!("{:#018x} -> {:#018x}", base_virt, end_virt),
+                ]);
+                summary_table.add_row([
+                    "Physical Slab Range",
+                    &format!("{:#018x} -> {:#018x}", phys_base, phys_end),
+                ]);
+                summary_table.add_row(["PFN Range", &format!("{:#014x} -> {:#014x}", pfn_start, pfn_end)]);
+                summary_table.add_row([
+                    "Total Pages (4KB)",
+                    &format!("{} ({:.2} MB)", total_pages, (size_bytes as f64) / (1024.0 * 1024.0)),
+                ]);
+                summary_table.add_row(["Contiguity", "Direct physical mapping"]);
+                summary_table.render();
+
+                let mut phys_mappings = Vec::with_capacity(total_pages);
+                for i in 0..total_pages {
+                    let offset = i * config.page_size as usize;
+                    phys_mappings.push((offset, phys_base + offset as u64));
+                }
+                return Ok(phys_mappings);
+            }
+        }
 
         let base_raw = Self::read_raw_entry(base_virt, &config)?;
         let base_info = PageMapFrameInfo::decode(base_virt, base_raw, &config);
@@ -241,7 +280,35 @@ impl PageMapInspector {
         Ok(phys_mappings)
     }
 
+    /// Register the reserved memory slab (base vaddr, size_bytes, phys_base).
+    pub fn register_reserved_memory_range(virtual_base: u64, physical_base: u64, size_bytes: usize) {
+        if let Ok(mut reserved) = RESERVED_MEMORY_RANGE.lock() {
+            *reserved = Some((virtual_base, physical_base, size_bytes as u64));
+        }
+    }
+
+    pub fn clear_reserved_memory_range() {
+        if let Ok(mut reserved_memory) = RESERVED_MEMORY_RANGE.lock() {
+            *reserved_memory = None;
+        }
+    }
+
+    pub fn reserved_memory_range() -> Option<(u64, u64, u64)> {
+        RESERVED_MEMORY_RANGE.lock().ok().and_then(|g| *g)
+    }
+
     pub fn virtual_to_physical(vaddr: u64) -> Result<(u64, u64), String> {
+        // Applies only to ReservedMem mode
+        if let Ok(reserved) = RESERVED_MEMORY_RANGE.lock()
+            && let Some((vbase, pbase, size)) = *reserved
+            && vaddr >= vbase
+            && vaddr < vbase + size
+        {
+            let phys = pbase + (vaddr - vbase);
+            return Ok((phys, phys / 4096));
+        }
+
+        // And all other modes translate with PageMap
         let config = PageMapConfig::default();
         let raw_entry = Self::read_raw_entry(vaddr, &config)?;
         let info = PageMapFrameInfo::decode(vaddr, raw_entry, &config);
@@ -253,9 +320,20 @@ impl PageMapInspector {
         Ok((info.physical_addr, info.pfn))
     }
 
-    /// Checks whether all 4KB frames backing `huge_page_buffer` form a single
+    /// Checks whether all 4KB frames backing `huge_page_buffer` forms a single
     /// contiguous physical PFN run. Returns `(is_contiguous, contiguous_segments)`.
     pub fn check_physical_contiguity(huge_page_buffer: &HugePageBuffer) -> Result<(bool, usize), String> {
+        // Direct /dev/mem mappings into the configured `reserved-memory` are physically contiguous
+        // so skip pagemap/PFN walking and return a single segment because both base and slab length
+        // fit within it.
+        if let Some(phys_base) = huge_page_buffer.phys_base() {
+            let len = huge_page_buffer.size() as u64;
+            if phys_base == RESERVED_MEMORY_FORGEHAMMER_BASE && len <= RESERVED_MEMORY_FORGEHAMMER_SIZE {
+                let segment = 1;
+                return Ok((true, segment));
+            }
+        }
+
         let config = PageMapConfig::default();
         let base_virt = huge_page_buffer.virtual_addr();
         let size_bytes = huge_page_buffer.size();

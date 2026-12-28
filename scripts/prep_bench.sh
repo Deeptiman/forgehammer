@@ -39,6 +39,7 @@ sleep 1
 echo "4. Configuring 1 GB Hugepages..."
 if [[ -d /sys/kernel/mm/hugepages/hugepages-1048576kB ]]; then
     echo 2 > /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
+    echo advise | sudo tee /sys/kernel/mm/transparent_hugepage/shmem_enabled
 else
     echo "⚠️ Warning: 1 GB hugepages not supported by kernel."
 fi

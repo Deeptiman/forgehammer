@@ -1,4 +1,4 @@
-use std::arch::x86_64::{_mm_clflushopt, _mm_mfence};
+use crate::mining::hammer::{arch_fence, arch_flush_line};
 
 #[derive(Debug)]
 pub struct BitFlip {
@@ -10,11 +10,14 @@ pub struct BitFlip {
 pub struct BitFlipScanner;
 
 impl BitFlipScanner {
-    /// # Safety
-    /// Fill victim rows and ensure the data is in DRAM, not cache.
+    /// Fills victim regions with `fill_byte` and flushes them from CPU caches.
     ///
     /// When `verbose` is true, prints a short before/after hex dump of the first 64 bytes of
     /// each victim pointer.
+    /// # Safety
+    ///
+    /// - Every pointer in `victims` must be non-null, properly aligned, and valid for writes
+    ///   of at least `bytes` bytes for the duration of the call.
     pub unsafe fn fill_and_flush(victims: &[*mut u8], fill_byte: u8, bytes: usize, verbose: bool) {
         for (idx, &ptr) in victims.iter().enumerate() {
             if verbose {
@@ -25,10 +28,10 @@ impl BitFlipScanner {
             // 1. Cold flush
             let mut off = 0;
             while off < bytes {
-                unsafe { _mm_clflushopt(ptr.add(off)) };
+                unsafe { arch_flush_line(ptr.add(off).cast_const()) };
                 off += 64;
             }
-            unsafe { _mm_mfence() };
+            unsafe { arch_fence() };
 
             // 2. Write the pattern
             for i in 0..bytes {
@@ -38,10 +41,10 @@ impl BitFlipScanner {
             // 3. Flush the written lines and order globally
             off = 0;
             while off < bytes {
-                unsafe { _mm_clflushopt(ptr.add(off)) };
+                unsafe { arch_flush_line(ptr.add(off).cast_const()) };
                 off += 64;
             }
-            unsafe { _mm_mfence() };
+            unsafe { arch_fence() };
 
             if verbose {
                 println!("[FILL] victim[{}] after write+flush:", idx);
@@ -50,14 +53,23 @@ impl BitFlipScanner {
         }
     }
 
-    /// # Safety
-    /// Scan for differences after a hammer.
+    /// Scans victim regions and records any bytes that differ from `fill_byte`.
     ///
-    /// When `verbose` is true, prints a short dump of the first 64 bytes of each victim.
+    /// # Safety
+    ///
+    /// - Every pointer in `victims` must be non-null, properly aligned, and valid for reads
+    ///   of at least `bytes` bytes for the duration of the call.
     pub unsafe fn scan(victims: &[*mut u8], fill_byte: u8, bytes: usize, verbose: bool) -> Vec<BitFlip> {
-        unsafe { _mm_mfence() };
         let mut flips = Vec::new();
         for (idx, &ptr) in victims.iter().enumerate() {
+            // Evict cached victim lines so reads reflect DRAM rather than a warm cache.
+            let mut off = 0;
+            while off < bytes {
+                unsafe { arch_flush_line(ptr.add(off).cast_const()) };
+                off += 64;
+            }
+            unsafe { arch_fence() };
+
             if verbose {
                 println!("[SCAN] victim[{}] current contents:", idx);
                 unsafe { Self::dump_prefix(ptr, bytes.min(64)) };

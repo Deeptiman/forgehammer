@@ -1,6 +1,14 @@
 use std::arch::asm;
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{_mm_clflushopt, _mm_mfence};
+#[cfg(target_arch = "riscv32")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg(target_arch = "riscv32")]
+static RV32_CLFLUSH_CALLS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "riscv32")]
+static RV32_MFENCE_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 /// Fence scheduling policy, following ZenHammer (USENIX Security 2024).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -14,6 +22,54 @@ pub enum FencePolicy {
     Full,
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline]
+/// Flushes the cache line containing `ptr` using the active target architecture's flush instruction.
+///
+/// # Safety
+///
+/// - `ptr` must be non-null and point to mapped, readable memory within the target allocation.
+pub unsafe fn arch_flush_line(ptr: *const u8) {
+    unsafe {
+        _mm_clflushopt(ptr);
+    }
+}
+
+#[cfg(target_arch = "riscv32")]
+#[inline]
+pub unsafe fn arch_flush_line(_ptr: *const u8) {
+    RV32_CLFLUSH_CALLS.fetch_add(1, Ordering::Relaxed);
+    unsafe {
+        // Raw custom/Zicbom encoding, confirmed with VexRiscv-SMP support before relying on it.
+        // Refs:
+        //  - https://github.com/tongchen126/LiteNPU/blob/main/demo/riscv_linux/README.md#architecture-overview
+        //  - https://github.com/tongchen126/LiteNPU/blob/main/demo/riscv_linux/README.md#litenpu-risc-v-soft-core-linux-demo-mode-4
+        asm!(".word 0x0000500f", options(nostack, preserves_flags));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+/// Issues a target-architecture memory ordering fence for hammering sequences.
+///
+/// # Safety
+///
+/// - Must only be called in execution contexts where the emitted fence instruction is valid
+pub unsafe fn arch_fence() {
+    unsafe {
+        _mm_mfence();
+    }
+}
+
+#[cfg(target_arch = "riscv32")]
+#[inline]
+pub unsafe fn arch_fence() {
+    RV32_MFENCE_CALLS.fetch_add(1, Ordering::Relaxed);
+    unsafe {
+        asm!("fence iorw, iorw", options(nostack, preserves_flags));
+    }
+}
+
 pub struct Hammer;
 
 impl Hammer {
@@ -21,12 +77,12 @@ impl Hammer {
     ///
     /// # Safety
     /// - Every pointer in `addrs` must be non-null, readable, and point to resident mapped memory.
-    /// - The host CPU must support `clflushopt`.
+    /// - The host CPU must support cache-line flush/fence for the target arch.
     pub unsafe fn warm_up_flush(addrs: &[*const u8]) {
         for &ptr in addrs {
             unsafe {
                 let _ = std::ptr::read_volatile(ptr);
-                _mm_clflushopt(ptr);
+                arch_flush_line(ptr);
             }
         }
     }
@@ -52,6 +108,13 @@ impl Hammer {
         let elapsed_secs = start.elapsed().as_secs_f64();
         let rate = (done as f64 / elapsed_secs.max(1e-9)) / 1e6;
         println!("[HAMMER] {label} | done | elapsed={elapsed_secs:.1}s | rounds={done} | rate={rate:.2}M/s");
+
+        #[cfg(target_arch = "riscv32")]
+        println!(
+            "[RV32-FLUSH] {label} | clflushopt={} mfence={}",
+            RV32_CLFLUSH_CALLS.swap(0, Ordering::Relaxed),
+            RV32_MFENCE_CALLS.swap(0, Ordering::Relaxed),
+        );
     }
 
     /// Double-sided hammer with explicit fence policy.
@@ -84,15 +147,15 @@ impl Hammer {
                 }
 
                 let _ = std::ptr::read_volatile(a);
-                _mm_clflushopt(a);
+                arch_flush_line(a);
                 if policy == FencePolicy::Full {
-                    _mm_mfence();
+                    arch_fence();
                 }
 
                 let _ = std::ptr::read_volatile(b);
-                _mm_clflushopt(b);
+                arch_flush_line(b);
                 if policy == FencePolicy::Full || policy == FencePolicy::Pair {
-                    _mm_mfence();
+                    arch_fence();
                 }
 
                 done += 1;
@@ -106,7 +169,8 @@ impl Hammer {
         done
     }
 
-    /// Double-sided hammer using inline assembly (`mov` + `clflushopt`).
+    /// Double-sided hammer using inline assembly (`mov` + `clflushopt` on x86_64;
+    /// volatile read + flush/fence helpers on riscv32).
     ///
     /// # Safety
     /// Both pointers must be non-null, readable, and point to resident memory.
@@ -134,6 +198,7 @@ impl Hammer {
                     break;
                 }
 
+                #[cfg(target_arch = "x86_64")]
                 asm!(
                 "mov {tmp}, [{a}]",
                 "clflushopt [{a}]",
@@ -144,13 +209,25 @@ impl Hammer {
                 tmp = out(reg) _,
                 options(nostack, preserves_flags)
                 );
+
+                #[cfg(target_arch = "riscv32")]
+                {
+                    let _ = std::ptr::read_volatile(a);
+                    arch_flush_line(a);
+                    let _ = std::ptr::read_volatile(b);
+                    arch_flush_line(b);
+                }
+
                 done += 1;
 
                 if done.is_multiple_of(log_every) {
                     last_log = Self::maybe_log_progress(start, last_log, done, log_interval, "double-asm");
                 }
             }
+            #[cfg(target_arch = "x86_64")]
             asm!("mfence", options(nostack));
+            #[cfg(target_arch = "riscv32")]
+            arch_fence();
         }
         Self::log_final("double-asm", start, done);
         done
@@ -190,9 +267,9 @@ impl Hammer {
 
                 for (i, &ptr) in addrs.iter().enumerate() {
                     let _ = std::ptr::read_volatile(ptr);
-                    _mm_clflushopt(ptr);
+                    arch_flush_line(ptr);
                     if policy == FencePolicy::Full || (policy == FencePolicy::Pair && i % 2 == 1) {
-                        _mm_mfence();
+                        arch_fence();
                     }
                 }
                 done += 1;
@@ -243,9 +320,9 @@ impl Hammer {
                     if idx < addrs.len() {
                         let ptr = addrs[idx];
                         let _ = std::ptr::read_volatile(ptr);
-                        _mm_clflushopt(ptr);
+                        arch_flush_line(ptr);
                         if policy == FencePolicy::Full || (policy == FencePolicy::Pair && i % 2 == 1) {
-                            _mm_mfence();
+                            arch_fence();
                         }
                     }
                 }

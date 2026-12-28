@@ -4,6 +4,14 @@ use crate::mining::row_mapper::{DecodedRow, RowMapper};
 use crate::ui::box_table::BoxTable;
 use std::time::{Duration, Instant};
 
+const CACHE_LINE_BYTES: usize = 64;
+const USED_IN_LOG_BANK_MASK: u64 = 0x800 | 0x1000 | 0x2000;
+const USED_IN_LOG_COL_MASK: u64 = 0x7c0;
+const USED_IN_LOG_COL_SHIFT: u64 = 6;
+const USED_IN_LOG_ROW_MASK: u64 = 0x01ff_c000;
+const USED_IN_LOG_ROW_SHIFT: u64 = 14;
+const USED_IN_LOG_RAS_ROW_BYTES: u64 = 1 << USED_IN_LOG_ROW_SHIFT; // 16,384 bytes
+
 /// Configuration for aggressor/victim row hammering and TRR probing experiments.
 #[derive(Debug, Clone)]
 pub struct TrrConfig {
@@ -63,11 +71,60 @@ pub struct SideTrial {
     pub report: FlipReport,
 }
 
+#[derive(Clone, Copy)]
 enum HammerMode {
     DoubleSided,
     DoubleSidedAsm,
     Uniform,
     FrequencyBiased { base_period: usize, repeats: u64 },
+}
+
+impl HammerMode {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::DoubleSided => "double-sided",
+            Self::DoubleSidedAsm => "double-sided-asm",
+            Self::Uniform => "uniform",
+            Self::FrequencyBiased { .. } => "frequency",
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::DoubleSided => "DOUBLE-SIDED RESULT",
+            Self::DoubleSidedAsm => "DOUBLE-SIDED ASM RESULT",
+            Self::Uniform => "UNIFORM RESULT",
+            Self::FrequencyBiased { .. } => "FREQUENCY RESULT",
+        }
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::DoubleSided => "run_double_sided",
+            Self::DoubleSidedAsm => "run_double_sided_asm",
+            Self::Uniform => "run_uniform",
+            Self::FrequencyBiased { .. } => "run_frequency_biased",
+        }
+    }
+
+    const fn uses_double_sided_selection(self) -> bool {
+        matches!(self, Self::DoubleSided | Self::DoubleSidedAsm)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DecodedCoords {
+    bank: u64,
+    col: u64,
+    row: u64,
+}
+
+fn decode_coords(addr: u64) -> DecodedCoords {
+    DecodedCoords {
+        bank: addr & USED_IN_LOG_BANK_MASK,
+        col: (addr & USED_IN_LOG_COL_MASK) >> USED_IN_LOG_COL_SHIFT,
+        row: (addr & USED_IN_LOG_ROW_MASK) >> USED_IN_LOG_ROW_SHIFT,
+    }
 }
 
 /// Simulate aggressor/victim selection, row preparation, hammer execution,
@@ -81,42 +138,36 @@ impl TargetRowRefresh {
         let mut reports = Vec::new();
 
         let single_modes = [
-            ("double-sided", "DOUBLE-SIDED RESULT", HammerMode::DoubleSided),
-            ("double-sided-asm", "DOUBLE-SIDED ASM RESULT", HammerMode::DoubleSidedAsm),
-            ("uniform", "UNIFORM RESULT", HammerMode::Uniform),
-            (
-                "frequency",
-                "FREQUENCY RESULT",
-                HammerMode::FrequencyBiased {
-                    base_period: 64,
-                    repeats: cfg.hammer_rounds,
-                },
-            ),
+            HammerMode::DoubleSided,
+            HammerMode::DoubleSidedAsm,
+            HammerMode::Uniform,
+            HammerMode::FrequencyBiased {
+                base_period: 64,
+                repeats: cfg.hammer_rounds,
+            },
         ];
 
-        for (label, report_title, mode) in single_modes {
-            println!("[ALL] === {} ===", label);
+        for mode in single_modes {
+            println!("[ALL] === {} ===", mode.label());
             match Self::run_mode(bank_rows, cfg, mode) {
                 Ok(report) => {
-                    Self::print_report(&report, report_title);
+                    Self::print_report(&report, mode.title());
                     let found_flips = !report.flips.is_empty();
                     reports.push(report);
                     if stop_on_flip && found_flips {
                         return Ok(reports);
                     }
                 }
-                Err(err) => eprintln!("[ALL] {} failed: {}", label, err),
+                Err(err) => eprintln!("[ALL] {} failed: {}", mode.label(), err),
             }
         }
 
         println!("[ALL] === sweep ===");
         let side_counts = [2, 4, 8, 16, 32];
-        match Self::run_many_sided_sweep(bank_rows, cfg, &side_counts) {
+        match Self::run_many_sided_sweep_with_stop(bank_rows, cfg, &side_counts, stop_on_flip) {
             Ok(trials) => {
                 Self::print_sweep_summary(&trials);
-                for trial in trials {
-                    reports.push(trial.report);
-                }
+                reports.extend(trials.into_iter().map(|t| t.report));
             }
             Err(err) => eprintln!("[ALL] sweep failed: {}", err),
         }
@@ -155,6 +206,15 @@ impl TargetRowRefresh {
         base_cfg: &TrrConfig,
         side_counts: &[usize],
     ) -> Result<Vec<SideTrial>, String> {
+        Self::run_many_sided_sweep_with_stop(bank_rows, base_cfg, side_counts, true)
+    }
+
+    fn run_many_sided_sweep_with_stop(
+        bank_rows: &[DecodedRow],
+        base_cfg: &TrrConfig,
+        side_counts: &[usize],
+        stop_on_flip: bool,
+    ) -> Result<Vec<SideTrial>, String> {
         let mut trials = Vec::new();
 
         for &sides in side_counts {
@@ -165,7 +225,7 @@ impl TargetRowRefresh {
                 Ok(report) => {
                     let had_flips = !report.flips.is_empty();
                     trials.push(SideTrial { sides, report });
-                    if had_flips {
+                    if stop_on_flip && had_flips {
                         break;
                     }
                 }
@@ -181,53 +241,21 @@ impl TargetRowRefresh {
 
     /// Resolves aggressor/victim rows, runs the selected hammer kernel, and scans victims.
     fn run_mode(bank_rows: &[DecodedRow], cfg: &TrrConfig, mode: HammerMode) -> Result<FlipReport, String> {
-        let (aggressors, victims) = Self::select_targets(bank_rows, cfg, &mode)?;
+        let (aggressors, victims) = Self::select_targets(bank_rows, cfg, mode)?;
+        Self::log_target_layout(&aggressors, &victims, mode);
+
         let victim_ptrs: Vec<*mut u8> = victims.iter().map(|v| v.address.virtual_addr as *mut u8).collect();
-        let scan_bytes = cfg.lines_per_row * 64;
+        let scan_bytes = cfg.lines_per_row.saturating_mul(CACHE_LINE_BYTES);
 
         let start = Instant::now();
         let (rounds_done, sides_used, total_activations) = unsafe {
             BitFlipScanner::fill_and_flush(&victim_ptrs, cfg.fill_byte, scan_bytes, cfg.verbose);
-
-            match mode {
-                HammerMode::DoubleSided => {
-                    let a = aggressors[0].address.virtual_addr;
-                    let b = aggressors[1].address.virtual_addr;
-                    let rounds = Hammer::hammer_double_sided_with_policy(
-                        a,
-                        b,
-                        cfg.hammer_rounds,
-                        cfg.time_limit,
-                        cfg.fence_policy,
-                    );
-                    (rounds, 2, rounds * 2)
-                }
-                HammerMode::DoubleSidedAsm => {
-                    let a = aggressors[0].address.virtual_addr;
-                    let b = aggressors[1].address.virtual_addr;
-                    let rounds = Hammer::hammer_double_sided_asm(a, b, cfg.hammer_rounds, cfg.time_limit);
-                    (rounds, 2, rounds * 2)
-                }
-                HammerMode::Uniform => {
-                    let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
-                    let rounds = Hammer::hammer_uniform(&agg_ptrs, cfg.hammer_rounds, cfg.time_limit, cfg.fence_policy);
-                    let count = aggressors.len();
-                    (rounds, count, rounds * count as u64)
-                }
-                HammerMode::FrequencyBiased { base_period, repeats } => {
-                    let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
-                    let pattern = Hammer::build_biased_pattern(agg_ptrs.len(), base_period);
-                    let rounds =
-                        Hammer::hammer_frequency(&agg_ptrs, &pattern, repeats, cfg.time_limit, cfg.fence_policy);
-                    let count = aggressors.len();
-                    (rounds, count, rounds * pattern.len() as u64)
-                }
-            }
+            Self::execute_kernel(&aggressors, cfg, mode)?
         };
 
         println!(
             "[+] [{}] Hammer wall time: {:.2?}  rounds_done={}",
-            Self::mode_tag(&mode),
+            mode.tag(),
             start.elapsed(),
             rounds_done
         );
@@ -243,38 +271,112 @@ impl TargetRowRefresh {
         })
     }
 
-    /// Selects aggressor and victim rows from `RowMapper` for the requested mode.
-    fn select_targets(
-        bank_rows: &[DecodedRow],
+    unsafe fn execute_kernel(
+        aggressors: &[DecodedRow],
         cfg: &TrrConfig,
-        mode: &HammerMode,
-    ) -> Result<(Vec<DecodedRow>, Vec<DecodedRow>), String> {
+        mode: HammerMode,
+    ) -> Result<(u64, usize, u64), String> {
         match mode {
-            HammerMode::DoubleSided | HammerMode::DoubleSidedAsm => {
-                let (aggressors, victims) = RowMapper::select_aggressors_with_victims(bank_rows, cfg.row_spacing)
-                    .ok_or_else(|| "No double-sided aggressor/victim triple found".to_string())?;
-                if aggressors.len() < 2 || victims.is_empty() {
-                    return Err("Expected at least 2 aggressors and 1 victim".into());
+            HammerMode::DoubleSided => unsafe {
+                let a = aggressors[0].address.virtual_addr;
+                let b = aggressors[1].address.virtual_addr;
+                let rounds =
+                    Hammer::hammer_double_sided_with_policy(a, b, cfg.hammer_rounds, cfg.time_limit, cfg.fence_policy);
+                Ok((rounds, 2, rounds.saturating_mul(2)))
+            },
+            HammerMode::DoubleSidedAsm => unsafe {
+                let a = aggressors[0].address.virtual_addr;
+                let b = aggressors[1].address.virtual_addr;
+                let rounds = Hammer::hammer_double_sided_asm(a, b, cfg.hammer_rounds, cfg.time_limit);
+                Ok((rounds, 2, rounds.saturating_mul(2)))
+            },
+            HammerMode::Uniform => unsafe {
+                let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
+                let rounds = Hammer::hammer_uniform(&agg_ptrs, cfg.hammer_rounds, cfg.time_limit, cfg.fence_policy);
+                let count = aggressors.len();
+                Ok((rounds, count, rounds.saturating_mul(count as u64)))
+            },
+            HammerMode::FrequencyBiased { base_period, repeats } => unsafe {
+                let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
+                if agg_ptrs.is_empty() {
+                    return Err("Frequency-biased hammering requires at least 1 aggressor".into());
                 }
-                Ok((aggressors, victims))
-            }
-            HammerMode::Uniform | HammerMode::FrequencyBiased { .. } => {
-                let (aggressors, victims) = RowMapper::select_many_sided(bank_rows, cfg.sides)
-                    .ok_or_else(|| "No aggressor/victim set for the requested side count".to_string())?;
-                if victims.is_empty() {
-                    return Err("No neighbor victim rows found".into());
-                }
-                Ok((aggressors, victims))
-            }
+                let pattern = Hammer::build_biased_pattern(agg_ptrs.len(), base_period);
+                let rounds = Hammer::hammer_frequency(&agg_ptrs, &pattern, repeats, cfg.time_limit, cfg.fence_policy);
+                let count = aggressors.len();
+                Ok((rounds, count, rounds.saturating_mul(pattern.len() as u64)))
+            },
         }
     }
 
-    fn mode_tag(mode: &HammerMode) -> &'static str {
-        match mode {
-            HammerMode::DoubleSided => "run_double_sided",
-            HammerMode::DoubleSidedAsm => "run_double_sided_asm",
-            HammerMode::Uniform => "run_uniform",
-            HammerMode::FrequencyBiased { .. } => "run_frequency_biased",
+    fn select_targets(
+        bank_rows: &[DecodedRow],
+        cfg: &TrrConfig,
+        mode: HammerMode,
+    ) -> Result<(Vec<DecodedRow>, Vec<DecodedRow>), String> {
+        if mode.uses_double_sided_selection() {
+            let (aggressors, victims) = RowMapper::select_aggressors_with_victims(bank_rows, cfg.row_spacing)
+                .ok_or_else(|| "No double-sided aggressor/victim triple found".to_string())?;
+            if aggressors.len() < 2 || victims.is_empty() {
+                return Err("Expected at least 2 aggressors and 1 victim".into());
+            }
+            return Ok((aggressors, victims));
+        }
+
+        let (aggressors, victims) = RowMapper::select_many_sided(bank_rows, cfg.sides)
+            .ok_or_else(|| "No aggressor/victim set for the requested side count".to_string())?;
+        if victims.is_empty() {
+            return Err("No neighbor victim rows found".into());
+        }
+        Ok((aggressors, victims))
+    }
+
+    fn log_target_layout(aggressors: &[DecodedRow], victims: &[DecodedRow], mode: HammerMode) {
+        let Some(victim) = victims.first() else {
+            return;
+        };
+        let v = decode_coords(victim.address.physical_addr);
+
+        if mode.uses_double_sided_selection() && aggressors.len() >= 2 {
+            let lo = decode_coords(aggressors[0].address.physical_addr);
+            let hi = decode_coords(aggressors[1].address.physical_addr);
+            eprintln!(
+                "[{}] low=(bank=0x{:x} row={} col={}) vic=(bank=0x{:x} row={} col={}) high=(bank=0x{:x} row={} col={}) ras_step={}",
+                mode.tag(),
+                lo.bank,
+                lo.row,
+                lo.col,
+                v.bank,
+                v.row,
+                v.col,
+                hi.bank,
+                hi.row,
+                hi.col,
+                USED_IN_LOG_RAS_ROW_BYTES
+            );
+            if !(lo.bank == v.bank && v.bank == hi.bank) {
+                eprintln!("[WARN] Aggressors and victim do not share the same bank mask");
+            }
+            if !(v.row.saturating_sub(lo.row) == 1 && hi.row.saturating_sub(v.row) == 1) {
+                eprintln!(
+                    "[WARN] Not a strict row-1 / row / row+1 sandwich (deltas: {}, {})",
+                    v.row as i64 - lo.row as i64,
+                    hi.row as i64 - v.row as i64
+                );
+            }
+        } else if let Some(first_agg) = aggressors.first() {
+            let a = decode_coords(first_agg.address.physical_addr);
+            eprintln!(
+                "[{}] agg0=(bank=0x{:x} row={} col={}) vic0=(bank=0x{:x} row={} col={}) count={}",
+                mode.tag(),
+                a.bank,
+                a.row,
+                a.col,
+                v.bank,
+                v.row,
+                v.col,
+                aggressors.len()
+            );
         }
     }
 

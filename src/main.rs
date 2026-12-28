@@ -2,8 +2,13 @@ use forgehammer::cli::{CliConfig, FencePolicy as CliFencePolicy, HammerMode, Mem
 use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
+use forgehammer::fpga::fpga_sandbox;
+use forgehammer::fpga::fpga_sandbox::{
+    FpgaSandbox, SANDBOX_BASE_WORD, SANDBOX_LEN_WORDS, SYS_CLK_HZ, SYS_CLK_SOURCE, WORD_BYTES,
+};
 use forgehammer::mining::address_pair_sampling::{
-    AddressPairLatencyReport, AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES,
+    AddressPairLatencyReport, AddressPairSamplingConfig, AddressPairSamplingEngine,
+    EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
 };
 use forgehammer::mining::bank_function::{BankAddressFunctions, print_bank_pools, print_recovered_bank_xor_masks};
 use forgehammer::mining::bank_leakage_threshold::{BankLeakageThresholds, verify_bank_leakage};
@@ -14,7 +19,15 @@ use forgehammer::mining::row_mapper::{DecodedRow, RowMapper};
 use forgehammer::mining::trr::{TargetRowRefresh, TrrConfig};
 use forgehammer::ui::box_printer::BoxPrinter;
 use forgehammer::ui::box_table::BoxTable;
+use std::io;
 use std::time::Duration;
+
+const CACHE_LINE_BYTES: usize = 64;
+const MAX_SCAN_LINES_PER_ROW: usize = 64;
+const FPGA_SLICE_WORDS: u32 = 8192;
+const FPGA_PATTERN: u32 = 0x55aa_55aa;
+const FPGA_BURST_PAIRS: u32 = 100_000;
+const SWEEP_SIDES: [usize; 5] = [2, 4, 8, 16, 32];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -71,6 +84,11 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    println!(
+        "[ARCH] target={} (ptr_width={} bits)",
+        std::env::consts::ARCH,
+        usize::BITS as usize
+    );
     let Some(cli) = CliConfig::parse()? else {
         return Ok(());
     };
@@ -78,12 +96,21 @@ fn run() -> Result<(), String> {
 
     if unsafe { libc::geteuid() } != 0 {
         return Err(
-            "Root privileges (CAP_SYS_ADMIN) are required to read PFNs from /proc/self/pagemap. Re-run with sudo."
+            "Root privileges (CAP_SYS_ADMIN) are required to access /dev/mem and /proc/self/pagemap. Re-run with sudo."
                 .into(),
         );
     }
 
-    let size_bytes = cli.buffer_size_mb * 1024 * 1024;
+    // Short-circuit into FPGA Hardware Sandbox backend when requested.
+    if cli.fpga_sandbox {
+        let rounds = u32::try_from(cli.hammer_rounds).unwrap_or(u32::MAX);
+        return run_fpga_sandbox(rounds, cli.row_stride_bytes).map_err(|e| format!("FPGA sandbox failed: {}", e));
+    }
+
+    let size_bytes = cli
+        .buffer_size_mb
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| "Buffer size overflow".to_string())?;
     let buffer = HugePageBuffer::allocate(size_bytes, cli.alloc_mode)?;
 
     let (is_contiguous, segments) = PageMapInspector::check_physical_contiguity(&buffer)?;
@@ -194,10 +221,7 @@ fn run_phase1(
     cli: &CliConfig,
     buffer: &HugePageBuffer,
 ) -> Result<(AddressPairLatencyReport, usize, usize, Status), String> {
-    if cli.calibration_samples < 64 {
-        return Err(format!("--samples must be at least 64 (got {}).", cli.calibration_samples));
-    }
-    if !cli.calibration_samples.is_power_of_two() {
+    if cli.calibration_samples < 64 || !cli.calibration_samples.is_power_of_two() {
         return Err(format!(
             "--samples must be a power of two >= 64 (got {}).",
             cli.calibration_samples
@@ -212,7 +236,7 @@ fn run_phase1(
     let cfg = AddressPairSamplingConfig {
         sample_pairs: cli.calibration_samples,
         rounds: cli.drama_rounds,
-        threshold_cycles: DEFAULT_PHASE1_THRESHOLD_CYCLES,
+        threshold_cycles: EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
         min_conflict_pairs: min_required,
         verbose: cli.verbose,
     };
@@ -316,26 +340,37 @@ fn run_phase3(cli: &CliConfig, buffer: &HugePageBuffer, tau: u64) -> Result<(Pha
     let address_functions = BankAddressFunctions::decode_from_pools(&pool_report.pools, cli.max_address_bit);
     print_recovered_bank_xor_masks(&pool_report.pools, cli.addresses_per_bank, &address_functions.xor_masks);
 
-    let pools = BankAddressFunctions::get_bank_pools(buffer, &address_functions, 64, cli.addresses_per_bank)?;
+    let expected_banks = (1usize << address_functions.xor_masks.len()).min(64);
+    let pools =
+        BankAddressFunctions::get_bank_pools(buffer, &address_functions, expected_banks, cli.addresses_per_bank)?;
     print_bank_pools(&pools, &address_functions, cli.addresses_per_bank);
 
-    let anchor = &pools[0].addresses[0];
+    let anchor_pool = pools
+        .iter()
+        .find(|p| !p.addresses.is_empty())
+        .ok_or_else(|| "Phase-3 failed: all partitioned bank pools are empty.".to_string())?;
+    let anchor = &anchor_pool.addresses[0];
+
     let (layout, layout_score) = unsafe {
         RasCasLayout::isolate(
             buffer,
             anchor,
             &address_functions,
-            DEFAULT_PHASE1_THRESHOLD_CYCLES,
+            tau,
             cli.drama_rounds,
             cli.max_address_bit,
             cli.verbose,
         )?
     };
 
-    let sample_addr = pools[0].addresses.last().unwrap_or(anchor).physical_addr;
+    let sample_addr = anchor_pool.addresses.last().unwrap_or(anchor).physical_addr;
     print_layout_and_sample(&layout, &address_functions, sample_addr);
 
     if !layout_score.passed {
+        println!("layout_score.same_bank_lock_pct = {}", layout_score.same_bank_lock_pct);
+        println!("layout_score.ras_bits = {}", layout_score.ras_bits);
+        println!("layout_score.cas_bits = {}", layout_score.cas_bits);
+        println!("layout_score.is_contiguous = {}", layout_score.is_contiguous);
         return Err("Aborting pipeline: RAS / CAS layout isolation gate failed.".into());
     }
 
@@ -409,6 +444,14 @@ fn print_layout_and_sample(layout: &RasCasLayout, address_functions: &BankAddres
     summary_ui.footer();
 }
 
+fn map_fence_policy(policy: CliFencePolicy) -> FencePolicy {
+    match policy {
+        CliFencePolicy::None => FencePolicy::None,
+        CliFencePolicy::Pair => FencePolicy::Pair,
+        CliFencePolicy::Full => FencePolicy::Full,
+    }
+}
+
 fn build_trr_config(
     cli: &CliConfig,
     layout: &RasCasLayout,
@@ -420,30 +463,86 @@ fn build_trr_config(
     let total_rows_in_slab = buffer_size / row_size;
     let banks = 1usize << address_functions.xor_masks.len().max(1);
     let rows_per_bank = (total_rows_in_slab / banks).max(1);
-    let lines_per_row = (row_size / 64).clamp(1, 64);
-    let hammer_round_scalar_per_gen = match cli.memory_type {
-        MemoryType::Ddr3 | MemoryType::Ddr4 => 1,
-        MemoryType::Ddr5 => 2, // DDR5 has shorter-refresh window, higher TRR cadence.
+    let lines_per_row = (row_size / CACHE_LINE_BYTES).clamp(1, MAX_SCAN_LINES_PER_ROW);
+    let round_scalar = match cli.memory_type {
+        MemoryType::Ddr2 | MemoryType::Ddr3 | MemoryType::Ddr4 => 1,
+        MemoryType::Ddr5 => 2,
     };
 
     let cfg = TrrConfig {
         sides: cli.sides.max(2),
         row_spacing: cli.row_spacing,
-        hammer_rounds: cli.hammer_rounds.saturating_mul(hammer_round_scalar_per_gen),
+        hammer_rounds: cli.hammer_rounds.saturating_mul(round_scalar),
         time_limit: cli.time_limit,
-        fill_byte: 0xAA,
+        fill_byte: cli.data_pattern.victim_byte(),
         lines_per_row,
         max_bank_rows: rows_per_bank,
         target_bank,
         verbose: cli.verbose,
-        fence_policy: match cli.fence_policy {
-            CliFencePolicy::None => FencePolicy::None,
-            CliFencePolicy::Pair => FencePolicy::Pair,
-            CliFencePolicy::Full => FencePolicy::Full,
-        },
+        fence_policy: map_fence_policy(cli.fence_policy),
     };
 
     (cfg, rows_per_bank)
+}
+
+fn execute_hammer_mode(mode: HammerMode, bank_rows: &[DecodedRow], cfg: &TrrConfig) -> usize {
+    match mode {
+        HammerMode::DoubleSided => TargetRowRefresh::run_double_sided(bank_rows, cfg)
+            .map(|r| {
+                TargetRowRefresh::print_report(&r, "DOUBLE-SIDED HAMMER RESULT");
+                r.flips.len()
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("[TRR] double-sided failed: {}", e);
+                0
+            }),
+        HammerMode::DoubleSidedAsm => TargetRowRefresh::run_double_sided_asm(bank_rows, cfg)
+            .map(|r| {
+                TargetRowRefresh::print_report(&r, "DOUBLE-SIDED ASM HAMMER RESULT");
+                r.flips.len()
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("[TRR] double-sided-asm failed: {}", e);
+                0
+            }),
+        HammerMode::Uniform => TargetRowRefresh::run_uniform(bank_rows, cfg)
+            .map(|r| {
+                TargetRowRefresh::print_report(&r, "MULTI-SIDED HAMMER RESULT");
+                r.flips.len()
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("[TRR] uniform failed: {}", e);
+                0
+            }),
+        HammerMode::Frequency => TargetRowRefresh::run_frequency_biased(bank_rows, cfg, 64, cfg.hammer_rounds)
+            .map(|r| {
+                TargetRowRefresh::print_report(&r, "FREQUENCY-BIASED HAMMER RESULT");
+                r.flips.len()
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("[TRR] frequency failed: {}", e);
+                0
+            }),
+        HammerMode::Sweep => TargetRowRefresh::run_many_sided_sweep(bank_rows, cfg, &SWEEP_SIDES)
+            .map(|trials| {
+                TargetRowRefresh::print_sweep_summary(&trials);
+                trials.iter().map(|t| t.report.flips.len()).sum()
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("[TRR] sweep failed: {}", e);
+                0
+            }),
+        HammerMode::All => TargetRowRefresh::run_all(bank_rows, cfg, true)
+            .map(|reports| {
+                let total: usize = reports.iter().map(|r| r.flips.len()).sum();
+                println!("[ALL] Finished {} techniques | total flips = {}", reports.len(), total);
+                total
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("[TRR] all-mode failed: {}", e);
+                0
+            }),
+    }
 }
 
 fn run_phase4(
@@ -455,17 +554,16 @@ fn run_phase4(
 ) -> (usize, usize, bool) {
     let (cfg, rows_per_bank) = build_trr_config(cli, layout, address_functions, buffer.size(), target_bank);
 
-    let bank_rows: Vec<DecodedRow> =
-        match RowMapper::collect_bank_rows(buffer, layout, address_functions, target_bank, rows_per_bank) {
-            Ok(rows) => {
-                println!("[+] Bank B{:02}: collected {} distinct rows", target_bank, rows.len());
-                rows
-            }
-            Err(err) => {
-                eprintln!("[WARN] Row mapping failed: {}", err);
-                return (0, 0, false);
-            }
-        };
+    let bank_rows = match RowMapper::collect_bank_rows(buffer, layout, address_functions, target_bank, rows_per_bank) {
+        Ok(rows) => {
+            println!("[+] Bank B{:02}: collected {} distinct rows", target_bank, rows.len());
+            rows
+        }
+        Err(err) => {
+            eprintln!("[WARN] Row mapping failed: {}", err);
+            return (0, 0, false);
+        }
+    };
 
     if bank_rows.is_empty() {
         eprintln!(
@@ -476,74 +574,7 @@ fn run_phase4(
     }
 
     let rows_collected = bank_rows.len();
-    let flips = match cli.hammer_mode {
-        HammerMode::DoubleSided => match TargetRowRefresh::run_double_sided(&bank_rows, &cfg) {
-            Ok(report) => {
-                TargetRowRefresh::print_report(&report, "DOUBLE-SIDED HAMMER RESULT");
-                report.flips.len()
-            }
-            Err(err) => {
-                eprintln!("[TRR] double-sided failed: {}", err);
-                0
-            }
-        },
-        HammerMode::DoubleSidedAsm => match TargetRowRefresh::run_double_sided_asm(&bank_rows, &cfg) {
-            Ok(report) => {
-                TargetRowRefresh::print_report(&report, "DOUBLE-SIDED ASM HAMMER RESULT");
-                report.flips.len()
-            }
-            Err(err) => {
-                eprintln!("[TRR] double-sided-asm failed: {}", err);
-                0
-            }
-        },
-        HammerMode::Uniform => match TargetRowRefresh::run_uniform(&bank_rows, &cfg) {
-            Ok(report) => {
-                TargetRowRefresh::print_report(&report, "MULTI-SIDED HAMMER RESULT");
-                report.flips.len()
-            }
-            Err(err) => {
-                eprintln!("[TRR] uniform failed: {}", err);
-                0
-            }
-        },
-        HammerMode::Frequency => {
-            match TargetRowRefresh::run_frequency_biased(&bank_rows, &cfg, 64, cfg.hammer_rounds) {
-                Ok(report) => {
-                    TargetRowRefresh::print_report(&report, "FREQUENCY-BIASED HAMMER RESULT");
-                    report.flips.len()
-                }
-                Err(err) => {
-                    eprintln!("[TRR] frequency failed: {}", err);
-                    0
-                }
-            }
-        }
-        HammerMode::Sweep => {
-            let sides = [2, 4, 8, 16, 32];
-            match TargetRowRefresh::run_many_sided_sweep(&bank_rows, &cfg, &sides) {
-                Ok(trials) => {
-                    TargetRowRefresh::print_sweep_summary(&trials);
-                    trials.iter().map(|t| t.report.flips.len()).sum()
-                }
-                Err(err) => {
-                    eprintln!("[TRR] sweep failed: {}", err);
-                    0
-                }
-            }
-        }
-        HammerMode::All => match TargetRowRefresh::run_all(&bank_rows, &cfg, true) {
-            Ok(reports) => {
-                let total: usize = reports.iter().map(|r| r.flips.len()).sum();
-                println!("[ALL] Finished {} techniques | total flips = {}", reports.len(), total);
-                total
-            }
-            Err(err) => {
-                eprintln!("[TRR] all-mode failed: {}", err);
-                0
-            }
-        },
-    };
+    let flips = execute_hammer_mode(cli.hammer_mode, &bank_rows, &cfg);
 
     if flips == 0 {
         println!("[INFO] No bit flips observed on this run.");
@@ -570,4 +601,89 @@ fn print_final_report(rows: &[PhaseSummary]) {
 
     table.render();
     println!();
+}
+
+fn run_fpga_sandbox(hammer_rounds: u32, row_stride_bytes: u32) -> io::Result<()> {
+    const BANK_MASK_U32: u32 = 0x800 | 0x1000 | 0x2000;
+
+    let sb = FpgaSandbox::open()?;
+
+    println!("[FPGA][CLK] SYS_CLK_HZ={SYS_CLK_HZ:.0} Hz ({SYS_CLK_SOURCE})");
+
+    // 1. Pre-fill and baseline-verify the sandbox region.
+    let base_res = sb.sweep_verify(SANDBOX_BASE_WORD, FPGA_SLICE_WORDS, FPGA_PATTERN)?;
+    println!(
+        "[FPGA] Baseline sweep: {} words | errors={} | cycles={} ({:.1} us)",
+        FPGA_SLICE_WORDS, base_res.error_word_count, base_res.cycles, base_res.elapsed_us
+    );
+
+    // 2. Dual-aggressor hammer: agg_a = row - 1, victim = row, agg_b = row + 1.
+    let stride_words = row_stride_bytes / WORD_BYTES;
+    if !row_stride_bytes.is_multiple_of(WORD_BYTES) {
+        eprintln!(
+            "[FPGA][WARN] row_stride_bytes={} is not aligned to WORD_BYTES={}; truncating to {} words",
+            row_stride_bytes, WORD_BYTES, stride_words
+        );
+    }
+
+    let agg_a = SANDBOX_BASE_WORD;
+    let agg_b = agg_a.saturating_add(stride_words.saturating_mul(2));
+    let max_word = SANDBOX_BASE_WORD.saturating_add(SANDBOX_LEN_WORDS);
+    if agg_b >= max_word {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("agg_b word {:#x} exceeds sandbox end {:#x}", agg_b, max_word),
+        ));
+    }
+
+    let phys_a = FpgaSandbox::word_to_phys(agg_a);
+    let phys_victim = FpgaSandbox::word_to_phys(agg_a.saturating_add(stride_words));
+    let phys_b = FpgaSandbox::word_to_phys(agg_b);
+    let bank_a = phys_a & BANK_MASK_U32;
+    let bank_victim = phys_victim & BANK_MASK_U32;
+    let bank_b = phys_b & BANK_MASK_U32;
+
+    eprintln!(
+        "[FPGA] agg_a=0x{:08x} (b=0x{:x}) vic=0x{:08x} (b=0x{:x}) agg_b=0x{:08x} (b=0x{:x}) delta_bytes={}",
+        phys_a,
+        bank_a,
+        phys_victim,
+        bank_victim,
+        phys_b,
+        bank_b,
+        phys_b.saturating_sub(phys_a)
+    );
+    if !(bank_a == bank_victim && bank_victim == bank_b) {
+        eprintln!("[FPGA][WARN] aggressors and victim do not share the same bank mask");
+    }
+
+    let mut remaining = hammer_rounds;
+    let mut total_cycles: u64 = 0;
+
+    while remaining > 0 {
+        let count = remaining.min(FPGA_BURST_PAIRS);
+        let h_res = sb.hammer_pair(agg_a, agg_b, count)?;
+        total_cycles += h_res.cycles as u64;
+        remaining -= count;
+    }
+
+    let total_reads = (hammer_rounds as f64) * 2.0;
+    let total = (total_cycles as f64) / fpga_sandbox::SYS_CLK_HZ;
+    println!(
+        "[FPGA] Hammer complete: {} pairs (0x{:08x} / 0x{:08x}) | {:.2}M reads/s | {:.2} ms",
+        hammer_rounds,
+        phys_a,
+        phys_b,
+        (total_reads / total) / 1e6,
+        total * 1000.0
+    );
+
+    // 3. Re-verify the victim region for bitflips.
+    let verify_res = sb.sweep_verify(SANDBOX_BASE_WORD, FPGA_SLICE_WORDS, FPGA_PATTERN)?;
+    println!(
+        "[FPGA] Verify sweep: errors={} | first_err_phys=0x{:08x} | first_err_data=0x{:08x} | cycles={}",
+        verify_res.error_word_count, verify_res.first_err_phys, verify_res.first_err_data, verify_res.cycles
+    );
+
+    Ok(())
 }

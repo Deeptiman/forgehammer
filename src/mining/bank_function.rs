@@ -8,7 +8,11 @@ use crate::ui::box_table::BoxTable;
 const MIN_DRAM_BIT: usize = 6;
 const CACHE_LINE_OFFSET_MASK: u64 = 0x3F;
 
+#[cfg(not(target_arch = "riscv32"))]
 const MIN_COMPLETE_POOL_MEMBERS: usize = 32;
+
+#[cfg(target_arch = "riscv32")]
+const MIN_COMPLETE_POOL_MEMBERS: usize = 8;
 
 /// A single reduced row in the GF(2) Reduced Row Echelon Form (RREF) basis.
 ///
@@ -42,6 +46,10 @@ impl BankAddressFunctions {
         let row_basis = apply_rref(clean_deltas, MIN_DRAM_BIT, max_column_bit);
         let mut xor_masks = extract_masks_with_multiple_address_bits(&row_basis, MIN_DRAM_BIT, max_column_bit);
         normalize_extracted_masks(&mut xor_masks);
+
+        if xor_masks.is_empty() && !row_basis.is_empty() {
+            xor_masks = extract_missing_pivot_bank_masks(&row_basis, MIN_DRAM_BIT, max_column_bit);
+        }
 
         print_rref_matrix(&row_basis, MIN_DRAM_BIT, max_column_bit);
         Self { xor_masks }
@@ -98,6 +106,12 @@ impl BankAddressFunctions {
         }
         signature
     }
+
+    /// Bitwise OR of all bank masks.
+    #[inline]
+    pub fn combined_mask(&self) -> u64 {
+        self.xor_masks.iter().copied().fold(0u64, |acc, m| acc | m)
+    }
 }
 
 /// Collects non-zero XOR bit differences (`member ^ anchor`) between each non-anchor pool member
@@ -113,26 +127,8 @@ fn collect_pool_members_xor_diffs(pool: &BankPool) -> Vec<u64> {
         .collect()
 }
 
-/// Local rank sweep for a single pool.
-///
-/// Returns only the GF(2) rank (independent basis-row count) of this pool's anchor-XOR deltas.
-///
-/// Used to rank and filter across all pools without keeping per-pool bases.
-fn compute_pool_independent_basis_row_count(pool: &BankPool, min_column_bit: usize, max_column_bit: usize) -> usize {
-    let deltas = collect_pool_members_xor_diffs(pool);
-    if deltas.is_empty() {
-        return 0;
-    }
-    apply_rref(deltas, min_column_bit, max_column_bit).len()
-}
-
-/// Filters pools using local GF(2) ranks and merges deltas from pools at `clean_rank`
-/// into a single vector for the global RREF pass.
-///
-/// Pools with `rank > clean_rank` contain extra independent bit patterns (typically from
-/// a cross-bank outlier member sneaking in during timing clustering) and are dropped.
 fn collect_clean_bank_deltas(pools: &[BankPool], min_column_bit: usize, max_column_bit: usize) -> Vec<u64> {
-    let mut xor_diff_sets: Vec<(usize, usize, Vec<u64>)> = Vec::new();
+    let mut ranked_pools: Vec<(usize, usize, Vec<u64>)> = Vec::new();
 
     for pool in pools {
         if pool.members.len() < MIN_COMPLETE_POOL_MEMBERS {
@@ -145,32 +141,30 @@ fn collect_clean_bank_deltas(pools: &[BankPool], min_column_bit: usize, max_colu
             continue;
         }
 
-        let basis_rows_count = compute_pool_independent_basis_row_count(pool, min_column_bit, max_column_bit);
-        if basis_rows_count == 0 {
+        let deltas = collect_pool_members_xor_diffs(pool);
+        if deltas.is_empty() {
             continue;
         }
 
-        let pool_xor_diffs = collect_pool_members_xor_diffs(pool);
-        xor_diff_sets.push((pool.bank_id, basis_rows_count, pool_xor_diffs));
+        let rank = apply_rref(deltas.clone(), min_column_bit, max_column_bit).len();
+        if rank > 0 {
+            ranked_pools.push((pool.bank_id, rank, deltas));
+        }
     }
 
-    let Some(max_independent_basis_rows) = xor_diff_sets
-        .iter()
-        .map(|(_, basis_rows_count, _)| *basis_rows_count)
-        .min()
-    else {
+    let Some(clean_rank) = ranked_pools.iter().map(|(_, rank, _)| *rank).min() else {
         return Vec::new();
     };
 
     let mut combined_deltas = Vec::new();
-    for (bank_id, basis_rows, pool_deltas) in xor_diff_sets {
-        if basis_rows <= max_independent_basis_rows {
-            println!("[GF2-FILTER] B{:02}: kept (rank={})", bank_id, basis_rows);
+    for (bank_id, rank, pool_deltas) in ranked_pools {
+        if rank <= clean_rank {
+            println!("[GF2-FILTER] B{:02}: kept (rank={})", bank_id, rank);
             combined_deltas.extend(pool_deltas);
         } else {
             println!(
                 "[GF2-FILTER] B{:02}: dropped outlier (rank={} > clean_rank={})",
-                bank_id, basis_rows, max_independent_basis_rows
+                bank_id, rank, clean_rank
             );
         }
     }
@@ -255,6 +249,17 @@ fn extract_masks_with_multiple_address_bits(
 
 /// Normalizes extracted masks by reducing popcount (set-bit weight) via pairwise XOR
 /// when doing so lowers a mask's Hamming weight, then sorting and deduplicating.
+///
+/// Fallback for unhashed bit-sliced memory controllers (LiteDRAM DDR3).
+/// Any bit in `min_column_bit..=max_column_bit` absent from the RREF pivots
+/// is constant within each same-bank pool and therefore acts as a direct bank bit.
+fn extract_missing_pivot_bank_masks(basis: &[BasisRow], min_column_bit: usize, max_column_bit: usize) -> Vec<u64> {
+    (min_column_bit..=max_column_bit)
+        .filter(|&bit| !basis.iter().any(|b| b.pivot_bit == bit))
+        .map(|bit| 1u64 << bit)
+        .collect()
+}
+
 fn normalize_extracted_masks(masks: &mut Vec<u64>) {
     masks.sort_unstable();
     for i in 0..masks.len() {

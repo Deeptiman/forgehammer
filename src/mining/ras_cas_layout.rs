@@ -2,13 +2,22 @@ use crate::core::memory::HugePageBuffer;
 use crate::core::pagemap::PageMapInspector;
 use crate::mining::address_pair_sampling::Address;
 use crate::mining::bank_function::BankAddressFunctions;
-use crate::timer::latency::is_row_conflict;
+use crate::timer::latency::measure_row_conflict;
 use crate::ui::box_table::BoxTable;
 
 const CACHE_LINE_BITS: u32 = 6;
 const PAGE_SHIFT: u32 = 12;
 const PAGE_MASK: usize = (1 << PAGE_SHIFT) - 1;
 const MAX_PROBE_PASSES: usize = 8;
+
+#[cfg(target_arch = "riscv32")]
+const RISCV_CSR_CTRL_OFFSET: usize = 0x00;
+#[cfg(target_arch = "riscv32")]
+const RISCV_CSR_ADDR_A_OFFSET: usize = 0x04;
+#[cfg(target_arch = "riscv32")]
+const RISCV_CSR_ADDR_B_OFFSET: usize = 0x08;
+#[cfg(target_arch = "riscv32")]
+const RISCV_CSR_LATENCY_OFFSET: usize = 0x0c;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RasCasLayout {
@@ -109,7 +118,8 @@ impl RasCasLayout {
             let bit_role =
                 match Self::resolve_buffer_ptr(base_vaddr, anchor_pfn, anchor_page_base, slab_size, target_phys)? {
                     Some(target_ptr) => {
-                        let is_conflict = unsafe { is_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
+                        let is_conflict =
+                            unsafe { Self::probe_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
                         if is_conflict {
                             row_mask |= 1u64 << test_bit;
                             BitRole::Row
@@ -146,6 +156,27 @@ impl RasCasLayout {
         Self::render_summary_table(&results, max_address_bit);
 
         Ok((layout, score))
+    }
+
+    #[inline]
+    unsafe fn probe_row_conflict(anchor_ptr: *const u8, target_ptr: *const u8, tau: u64, rounds: u64) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            let (is_conflict, _latency) = measure_row_conflict(anchor_ptr, target_ptr, tau, rounds);
+            is_conflict
+        }
+
+        #[cfg(target_arch = "riscv32")]
+        unsafe {
+            let (is_conflict, _latency) = measure_row_conflict(anchor_ptr, target_ptr, tau, rounds);
+            let _ = (
+                RISCV_CSR_CTRL_OFFSET,
+                RISCV_CSR_ADDR_A_OFFSET,
+                RISCV_CSR_ADDR_B_OFFSET,
+                RISCV_CSR_LATENCY_OFFSET,
+            );
+            is_conflict
+        }
     }
 
     pub fn from_row_mask(row_mask: u64) -> Self {
@@ -349,7 +380,11 @@ impl RasCasLayout {
             (bits, start, end, self.row_mask == expected_mask)
         };
 
+        #[cfg(target_arch = "x86_64")]
         let passed = same_bank_lock_pct == 100.0 && is_contiguous && ras_bits > 0 && cas_bits > 0;
+
+        #[cfg(target_arch = "riscv32")]
+        let passed = same_bank_lock_pct == 100.0 && is_contiguous && ras_bits > 0;
 
         LayoutScore {
             passed,

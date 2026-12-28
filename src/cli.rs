@@ -5,6 +5,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryType {
+    Ddr2,
     Ddr3,
     Ddr4,
     Ddr5,
@@ -13,15 +14,17 @@ pub enum MemoryType {
 impl MemoryType {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.to_ascii_lowercase().as_str() {
+            "ddr2" => Ok(Self::Ddr2),
             "ddr3" => Ok(Self::Ddr3),
             "ddr4" => Ok(Self::Ddr4),
             "ddr5" => Ok(Self::Ddr5),
-            other => Err(format!("Unknown --memory-type '{}'. Valid: ddr3, ddr4, ddr5", other)),
+            other => Err(format!("Unknown --memory-type '{}'. Valid: ddr2, ddr3, ddr4, ddr5", other)),
         }
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Ddr2 => "ddr2",
             Self::Ddr3 => "ddr3",
             Self::Ddr4 => "ddr4",
             Self::Ddr5 => "ddr5",
@@ -93,6 +96,60 @@ impl FencePolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataPattern {
+    /// Victim = byte, Aggressors = !byte (default: 0xaa / 0x55)
+    Byte(u8),
+    /// Victim = 0xff, Aggressors = 0x00 (row-stripe)
+    RowStripe,
+    /// Victim = 0x00, Aggressors = 0xff (inverted row-stripe)
+    RowStripeInv,
+}
+
+impl DataPattern {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let lower = s.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "stripe" | "row-stripe" => Ok(Self::RowStripe),
+            "stripe-inv" | "inv-stripe" => Ok(Self::RowStripeInv),
+            other => {
+                let hex = other.strip_prefix("0x").unwrap_or(other);
+                let byte = u8::from_str_radix(hex, 16).map_err(|_| {
+                    format!(
+                        "Invalid --pattern '{}'. Valid: 0xaa, 0x55, 0x00, 0xff, stripe, stripe-inv (or any hex byte)",
+                        s
+                    )
+                })?;
+                Ok(Self::Byte(byte))
+            }
+        }
+    }
+
+    pub fn victim_byte(&self) -> u8 {
+        match self {
+            Self::Byte(b) => *b,
+            Self::RowStripe => 0xff,
+            Self::RowStripeInv => 0x00,
+        }
+    }
+
+    pub fn aggressor_byte(&self) -> u8 {
+        match self {
+            Self::Byte(b) => !*b,
+            Self::RowStripe => 0x00,
+            Self::RowStripeInv => 0xff,
+        }
+    }
+
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::Byte(b) => format!("0x{:02x} (agg=0x{:02x})", b, !b),
+            Self::RowStripe => "stripe (vic=0xff, agg=0x00)".to_string(),
+            Self::RowStripeInv => "stripe-inv (vic=0x00, agg=0xff)".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CliConfig {
     pub verbose: bool,
@@ -112,6 +169,10 @@ pub struct CliConfig {
     pub target_bank: usize,
     pub hammer_mode: HammerMode,
     pub fence_policy: FencePolicy,
+    pub data_pattern: DataPattern,
+    // FPGA Hardware Sandbox backend options (0xf0002000..0xf0002030)
+    pub fpga_sandbox: bool,
+    pub row_stride_bytes: u32,
 }
 
 impl CliConfig {
@@ -139,6 +200,9 @@ impl CliConfig {
         let mut target_bank: usize = 0;
         let mut hammer_mode = HammerMode::Uniform;
         let mut fence_policy = FencePolicy::Pair;
+        let mut data_pattern = DataPattern::Byte(0xaa);
+        let mut fpga_sandbox = false;
+        let mut row_stride_bytes: u32 = 8192;
 
         let mut i = 1;
         while i < args.len() {
@@ -149,6 +213,18 @@ impl CliConfig {
                 }
                 "--verbosity" | "-v" => {
                     verbose = true;
+                }
+                "--fpga-sandbox" => {
+                    fpga_sandbox = true;
+                }
+                "--row-stride" if i + 1 < args.len() => {
+                    row_stride_bytes = args[i + 1]
+                        .parse()
+                        .map_err(|_| format!("Invalid --row-stride value: '{}'", args[i + 1]))?;
+                    if row_stride_bytes == 0 || row_stride_bytes % 8 != 0 {
+                        return Err("--row-stride must be a positive multiple of 8 bytes".into());
+                    }
+                    i += 1;
                 }
                 "--mode" if i + 1 < args.len() => {
                     mode_str = args[i + 1].to_ascii_lowercase();
@@ -232,6 +308,10 @@ impl CliConfig {
                     fence_policy = FencePolicy::parse(&args[i + 1])?;
                     i += 1;
                 }
+                "--pattern" | "--data-pattern" if i + 1 < args.len() => {
+                    data_pattern = DataPattern::parse(&args[i + 1])?;
+                    i += 1;
+                }
                 unknown => {
                     return Err(format!(
                         "Unknown or incomplete CLI argument: '{}'. Run with --help for usage.",
@@ -246,28 +326,35 @@ impl CliConfig {
             "1gb" | "huge1gb" => AllocationMode::Explicit1GB,
             "2mb" | "huge2mb" => AllocationMode::Explicit2MB,
             "thp" | "opportunistic" => AllocationMode::ConservativeTHP,
+            "reserved" | "devmem" => AllocationMode::ReservedMem,
             other => {
-                return Err(format!("Unsupported --mode '{}'. Valid options: 1gb, 2mb, thp", other));
+                return Err(format!(
+                    "Unsupported --mode '{}'. Valid options: 1gb, 2mb, thp, reserved",
+                    other
+                ));
             }
         };
 
-        if buffer_size_mb == 0 || buffer_size_mb > 1024 || !buffer_size_mb.is_multiple_of(2) {
-            return Err(format!(
-                "--buffer-size-mb must be an even value between 2 and 1024 MB (got {} MB).",
-                buffer_size_mb
-            ));
-        }
-        if calibration_samples < 64 {
-            return Err(format!("--samples must be at least 64 (got {}).", calibration_samples));
-        }
-        if drama_rounds < 10 {
-            return Err(format!("--rounds must be at least 10 (got {}).", drama_rounds));
-        }
-        if addresses_per_bank < 4 {
-            return Err(format!("--addresses-per-bank must be at least 4 (got {}).", addresses_per_bank));
-        }
-        if !(6..=63).contains(&max_address_bit) {
-            return Err(format!("--max-bit must be between 6 and 63 (got {}).", max_address_bit));
+        // Only enforce host hugepage/KDE validation bounds when not using the FPGA CSR backend
+        if !fpga_sandbox {
+            if buffer_size_mb == 0 || buffer_size_mb > 1024 || !buffer_size_mb.is_multiple_of(2) {
+                return Err(format!(
+                    "--buffer-size-mb must be an even value between 2 and 1024 MB (got {} MB).",
+                    buffer_size_mb
+                ));
+            }
+            if calibration_samples < 64 {
+                return Err(format!("--samples must be at least 64 (got {}).", calibration_samples));
+            }
+            if drama_rounds < 10 {
+                return Err(format!("--rounds must be at least 10 (got {}).", drama_rounds));
+            }
+            if addresses_per_bank < 4 {
+                return Err(format!("--addresses-per-bank must be at least 4 (got {}).", addresses_per_bank));
+            }
+            if !(6..=63).contains(&max_address_bit) {
+                return Err(format!("--max-bit must be between 6 and 63 (got {}).", max_address_bit));
+            }
         }
 
         Ok(Some(Self {
@@ -288,6 +375,9 @@ impl CliConfig {
             target_bank,
             hammer_mode,
             fence_policy,
+            data_pattern,
+            fpga_sandbox,
+            row_stride_bytes,
         }))
     }
 
@@ -336,6 +426,22 @@ impl CliConfig {
         );
 
         table.add_row([
+            "Backend Mode",
+            "--fpga-sandbox",
+            if self.fpga_sandbox {
+                "FPGA CSR (0xf0002000..0xf0002030)"
+            } else {
+                "Userspace (pagemap/hugepages)"
+            },
+            "[OK] Active",
+        ]);
+        table.add_row([
+            "Aggressor Row Stride",
+            "--row-stride",
+            &format!("{} bytes", self.row_stride_bytes),
+            "[OK] 8-byte aligned",
+        ]);
+        table.add_row([
             "Allocation Mode",
             "--mode",
             &format!("{} ({:?})", self.mode_str, self.alloc_mode),
@@ -345,7 +451,7 @@ impl CliConfig {
             "Memory Type",
             "--memory-type",
             self.memory_type.as_str(),
-            "[OK] ddr3 | ddr4 | ddr5",
+            "[OK] ddr2 | ddr3 | ddr4 | ddr5",
         ]);
         table.add_row([
             "Physical Slab Size",
@@ -393,7 +499,11 @@ impl CliConfig {
             "Hammer Rounds",
             "--hammer-rounds",
             &format!("{}", self.hammer_rounds),
-            "[OK] >= 1_000_000 rounds",
+            if self.fpga_sandbox {
+                "[OK] FPGA pairs"
+            } else {
+                "[OK] >= 1_000_000 rounds"
+            },
         ]);
 
         let time_str = match self.time_limit {
@@ -420,6 +530,12 @@ impl CliConfig {
         ]);
         table.add_row(["Hammer Mode", "--hammer-mode", self.hammer_mode.as_str(), "[OK]"]);
         table.add_row(["Fence Policy", "--fence-policy", self.fence_policy.as_str(), "[OK]"]);
+        table.add_row([
+            "Data Pattern",
+            "--pattern",
+            &self.data_pattern.as_str(),
+            "[OK] vic/agg fill",
+        ]);
 
         table.render();
     }
@@ -428,8 +544,10 @@ impl CliConfig {
         eprintln!(
             "Usage: forgehammer [OPTIONS]\n\n\
              Options:\n  \
-               --mode <MODE>                Allocation mode: 1gb | 2mb | thp (default: 1gb)\n  \
-               --memory-type <TYPE>         DRAM generation: ddr3 | ddr4 | ddr5 (default: ddr4)\n  \
+               --fpga-sandbox               Use Nexys 4 DDR DramSandboxTester CSRs (0xf0002000..0xf0002030)\n  \
+               --row-stride <BYTES>         Byte stride between FPGA aggressors (default: 8192, multiple of 8)\n  \
+               --mode <MODE>                Allocation mode: 1gb | 2mb | thp | reserved (default: 1gb)\n  \
+               --memory-type <TYPE>         DRAM generation: ddr2 | ddr3 | ddr4 | ddr5 (default: ddr4)\n  \
                --buffer-size-mb <N>         Physical slab size in MB [2..1024, even] (default: 512)\n  \
                --samples <N>                Random calibration pairs for KDE [>= 64] (default: 512)\n  \
                --rounds <N>                 Alternating access rounds per pair [>= 10] (default: 100)\n  \
@@ -442,6 +560,7 @@ impl CliConfig {
                --target-bank <N>            Target DRAM bank index to hammer in Phase-4 (default: 0)\n  \
                --hammer-mode <MODE>         double | double-asm | uniform | frequency | sweep | all\n  \
                --fence-policy <POLICY>      none | pair | full  (default: pair)\n  \
+               --pattern <PAT>              Victim/aggressor fill: hex byte (e.g. 0xaa, 0x55) | stripe | stripe-inv (default: 0xaa)\n  \
                --verbosity, -v              Enable detailed pagemap & probe builder trace tables\n  \
                --help, -h                   Show this help"
         );
