@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, dev-branch ]
   pull_request:
-    branches: [ main, dev-branch, run-rust-formatter]
+    branches: [ main, dev-branch, run-rust-formatter ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,7 +18,7 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Check Code Formatting
         run: cargo fmt --all -- --check
