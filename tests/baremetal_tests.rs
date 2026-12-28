@@ -2,7 +2,7 @@ use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::mining::address_pair_sampling::{
-    AddressPairSamplingConfig, AddressPairSamplingEngine, DEFAULT_PHASE1_THRESHOLD_CYCLES,
+    AddressPairSamplingConfig, AddressPairSamplingEngine, EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
 };
 use forgehammer::mining::bank_function::BankAddressFunctions;
 use forgehammer::mining::bank_leakage_threshold::{BankLeakageThresholds, verify_bank_leakage};
@@ -27,7 +27,7 @@ fn test_baremetal_pipeline_execution() -> Result<(), String> {
     let discovery_cfg = AddressPairSamplingConfig {
         sample_pairs: 512,
         rounds: 100,
-        threshold_cycles: DEFAULT_PHASE1_THRESHOLD_CYCLES,
+        threshold_cycles: EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
         min_conflict_pairs: 21,
         verbose: false,
     };

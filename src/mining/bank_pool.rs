@@ -44,7 +44,7 @@ impl BankPoolBuilder {
     pub fn build_pools(buffer: &HugePageBuffer, tau: u64, config: BankPoolConfig) -> Result<BankPoolReport, String> {
         let base_vaddr = buffer.virtual_addr();
         let size_bytes = buffer.size();
-        verify_residency(base_vaddr)?;
+        verify_residency(buffer)?;
 
         let base_ptr = base_vaddr as *const u8;
         let targets_per_bank = config.addresses_per_bank.max(2);
@@ -67,7 +67,11 @@ impl BankPoolBuilder {
     }
 }
 
-fn verify_residency(base_vaddr: u64) -> Result<(), String> {
+fn verify_residency(buffer: &HugePageBuffer) -> Result<(), String> {
+    if buffer.phys_base().is_some() {
+        return Ok(());
+    }
+    let base_vaddr = buffer.virtual_addr();
     let cfg = PageMapConfig::default();
     let raw = PageMapInspector::read_raw_entry(base_vaddr, &cfg)?;
     let info = PageMapFrameInfo::decode(base_vaddr, raw, &cfg);
