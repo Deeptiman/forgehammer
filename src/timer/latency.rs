@@ -1,10 +1,10 @@
+use crate::mining::hammer::{arch_fence, arch_flush_line};
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{_mm_lfence, _rdtsc};
 #[cfg(target_arch = "riscv32")]
 use std::sync::OnceLock;
 #[cfg(target_arch = "riscv32")]
 use std::time::Instant;
-use crate::mining::hammer::{arch_fence, arch_flush_line};
 
 #[cfg(target_arch = "riscv32")]
 #[inline(always)]
@@ -103,12 +103,7 @@ pub unsafe fn measure_clean_pair(ptr_a: *const u8, ptr_b: *const u8, rounds: u64
 ///
 /// # Safety
 /// Same pointer and residency requirements as [`measure_alternating_latency`].
-pub unsafe fn measure_row_conflict(
-    anchor_ptr: *const u8,
-    target_ptr: *const u8,
-    tau: u64,
-    rounds: u64,
-) -> (bool, u64) {
+pub unsafe fn measure_row_conflict(anchor_ptr: *const u8, target_ptr: *const u8, tau: u64, rounds: u64) -> (bool, u64) {
     let samples = unsafe { measure_clean_pair_samples::<5>(anchor_ptr, target_ptr, rounds) };
     let latency = median_latency(&samples);
     (latency > tau, latency)

@@ -3,9 +3,12 @@ use forgehammer::core::kde::{KdeConfig, KdeElectPhaseVerdict, KdeElector};
 use forgehammer::core::memory::{AllocationMode, HugePageBuffer};
 use forgehammer::core::pagemap::PageMapInspector;
 use forgehammer::fpga::fpga_sandbox;
-use forgehammer::fpga::fpga_sandbox::{FpgaSandbox, SANDBOX_BASE_WORD, SANDBOX_LEN_WORDS, SYS_CLK_HZ, SYS_CLK_SOURCE, WORD_BYTES};
+use forgehammer::fpga::fpga_sandbox::{
+    FpgaSandbox, SANDBOX_BASE_WORD, SANDBOX_LEN_WORDS, SYS_CLK_HZ, SYS_CLK_SOURCE, WORD_BYTES,
+};
 use forgehammer::mining::address_pair_sampling::{
-    AddressPairLatencyReport, AddressPairSamplingConfig, AddressPairSamplingEngine, EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
+    AddressPairLatencyReport, AddressPairSamplingConfig, AddressPairSamplingEngine,
+    EXPECTED_ROW_CONFLICT_LATENCY_CYCLES,
 };
 use forgehammer::mining::bank_function::{BankAddressFunctions, print_bank_pools, print_recovered_bank_xor_masks};
 use forgehammer::mining::bank_leakage_threshold::{BankLeakageThresholds, verify_bank_leakage};
@@ -81,7 +84,11 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    println!("[ARCH] target={} (ptr_width={} bits)", std::env::consts::ARCH, usize::BITS as usize);
+    println!(
+        "[ARCH] target={} (ptr_width={} bits)",
+        std::env::consts::ARCH,
+        usize::BITS as usize
+    );
     let Some(cli) = CliConfig::parse()? else {
         return Ok(());
     };
@@ -97,8 +104,7 @@ fn run() -> Result<(), String> {
     // Short-circuit into FPGA Hardware Sandbox backend when requested.
     if cli.fpga_sandbox {
         let rounds = u32::try_from(cli.hammer_rounds).unwrap_or(u32::MAX);
-        return run_fpga_sandbox(rounds, cli.row_stride_bytes)
-            .map_err(|e| format!("FPGA sandbox failed: {}", e));
+        return run_fpga_sandbox(rounds, cli.row_stride_bytes).map_err(|e| format!("FPGA sandbox failed: {}", e));
     }
 
     let size_bytes = cli
@@ -174,10 +180,7 @@ fn run() -> Result<(), String> {
         ),
         secondary: format!(
             "RAS b{}..b{} | diff={}/{}",
-            p3.layout_score.ras_start_bit,
-            p3.layout_score.ras_end_bit,
-            p3.diff_clean_hits,
-            p3.diff_trials,
+            p3.layout_score.ras_start_bit, p3.layout_score.ras_end_bit, p3.diff_clean_hits, p3.diff_trials,
         ),
     });
     if p3_status.is_fail() {
@@ -338,7 +341,8 @@ fn run_phase3(cli: &CliConfig, buffer: &HugePageBuffer, tau: u64) -> Result<(Pha
     print_recovered_bank_xor_masks(&pool_report.pools, cli.addresses_per_bank, &address_functions.xor_masks);
 
     let expected_banks = (1usize << address_functions.xor_masks.len()).min(64);
-    let pools = BankAddressFunctions::get_bank_pools(buffer, &address_functions, expected_banks, cli.addresses_per_bank)?;
+    let pools =
+        BankAddressFunctions::get_bank_pools(buffer, &address_functions, expected_banks, cli.addresses_per_bank)?;
     print_bank_pools(&pools, &address_functions, cli.addresses_per_bank);
 
     let anchor_pool = pools
@@ -417,10 +421,7 @@ fn print_layout_and_sample(layout: &RasCasLayout, address_functions: &BankAddres
     let coords = layout.decode(sample_phys_addr, address_functions);
     let summary_ui = BoxPrinter::new(89);
     summary_ui.header("DRAM BANK MASKS AND SAMPLE ADDRESS DECODER");
-    summary_ui.row(
-        "Bank XOR Masks",
-        &format!("{}", address_functions.xor_masks.len()),
-    );
+    summary_ui.row("Bank XOR Masks", &format!("{}", address_functions.xor_masks.len()));
     let ras_end = if layout.row_mask != 0 {
         63 - layout.row_mask.leading_zeros()
     } else {
@@ -428,7 +429,10 @@ fn print_layout_and_sample(layout: &RasCasLayout, address_functions: &BankAddres
     };
     let cas_end = layout.row_shift.saturating_sub(1);
 
-    summary_ui.row("RAS (Row) Mask", &format!("{:#010x} (bits {}..{})", layout.row_mask, layout.row_shift, ras_end));
+    summary_ui.row(
+        "RAS (Row) Mask",
+        &format!("{:#010x} (bits {}..{})", layout.row_mask, layout.row_shift, ras_end),
+    );
     summary_ui.row("RAS Row Shift", &format!("bit {}", layout.row_shift));
     summary_ui.row("CAS (Col) Mask", &format!("{:#010x} (bits 6..{})", layout.column_mask, cas_end));
     summary_ui.divider();
@@ -531,11 +535,7 @@ fn execute_hammer_mode(mode: HammerMode, bank_rows: &[DecodedRow], cfg: &TrrConf
         HammerMode::All => TargetRowRefresh::run_all(bank_rows, cfg, true)
             .map(|reports| {
                 let total: usize = reports.iter().map(|r| r.flips.len()).sum();
-                println!(
-                    "[ALL] Finished {} techniques | total flips = {}",
-                    reports.len(),
-                    total
-                );
+                println!("[ALL] Finished {} techniques | total flips = {}", reports.len(), total);
                 total
             })
             .unwrap_or_else(|e| {
@@ -612,7 +612,8 @@ fn run_fpga_sandbox(hammer_rounds: u32, row_stride_bytes: u32) -> io::Result<()>
 
     // 1. Pre-fill and baseline-verify the sandbox region.
     let base_res = sb.sweep_verify(SANDBOX_BASE_WORD, FPGA_SLICE_WORDS, FPGA_PATTERN)?;
-    println!("[FPGA] Baseline sweep: {} words | errors={} | cycles={} ({:.1} us)",
+    println!(
+        "[FPGA] Baseline sweep: {} words | errors={} | cycles={} ({:.1} us)",
         FPGA_SLICE_WORDS, base_res.error_word_count, base_res.cycles, base_res.elapsed_us
     );
 
@@ -631,10 +632,7 @@ fn run_fpga_sandbox(hammer_rounds: u32, row_stride_bytes: u32) -> io::Result<()>
     if agg_b >= max_word {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "agg_b word {:#x} exceeds sandbox end {:#x}",
-                agg_b, max_word
-            ),
+            format!("agg_b word {:#x} exceeds sandbox end {:#x}", agg_b, max_word),
         ));
     }
 
@@ -684,10 +682,7 @@ fn run_fpga_sandbox(hammer_rounds: u32, row_stride_bytes: u32) -> io::Result<()>
     let verify_res = sb.sweep_verify(SANDBOX_BASE_WORD, FPGA_SLICE_WORDS, FPGA_PATTERN)?;
     println!(
         "[FPGA] Verify sweep: errors={} | first_err_phys=0x{:08x} | first_err_data=0x{:08x} | cycles={}",
-        verify_res.error_word_count,
-        verify_res.first_err_phys,
-        verify_res.first_err_data,
-        verify_res.cycles
+        verify_res.error_word_count, verify_res.first_err_phys, verify_res.first_err_data, verify_res.cycles
     );
 
     Ok(())

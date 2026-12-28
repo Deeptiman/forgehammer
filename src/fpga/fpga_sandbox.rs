@@ -89,9 +89,7 @@ impl FpgaSandbox {
             return Err(io::Error::last_os_error());
         }
 
-        Ok(Self {
-            ptr: addr as *mut u8,
-        })
+        Ok(Self { ptr: addr as *mut u8 })
     }
 
     #[inline(always)]
@@ -164,12 +162,7 @@ impl FpgaSandbox {
     }
 
     /// Mode 0: Write `pattern` across `[base_word .. base_word + len_words)` and verify readback.
-    pub fn sweep_verify(
-        &self,
-        base_word: u32,
-        len_words: u32,
-        pattern: u32,
-    ) -> io::Result<SandboxResult> {
+    pub fn sweep_verify(&self, base_word: u32, len_words: u32, pattern: u32) -> io::Result<SandboxResult> {
         if len_words == 0 || len_words > MAX_SWEEP_WORDS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -189,12 +182,7 @@ impl FpgaSandbox {
 
     /// Mode 1: Run dual-aggressor read hammering on the 64-bit native LiteDRAM port.
     /// `hammer_count` is the number of alternating (A, B) pairs (2 * hammer_count total reads).
-    pub fn hammer_pair(
-        &self,
-        agg_a_word: u32,
-        agg_b_word: u32,
-        hammer_count: u32,
-    ) -> io::Result<SandboxResult> {
+    pub fn hammer_pair(&self, agg_a_word: u32, agg_b_word: u32, hammer_count: u32) -> io::Result<SandboxResult> {
         if hammer_count == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

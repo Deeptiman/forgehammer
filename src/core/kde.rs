@@ -103,8 +103,11 @@ impl KdeElector {
 
     fn filter_samples(&self, values: &[u64]) -> Vec<f64> {
         let bounded: Vec<f64> = values
-            .iter().copied().filter(|&v| v > 0 && (v as f64) <= self.config.max_value_cutoff)
-            .map(|v| v as f64).collect();
+            .iter()
+            .copied()
+            .filter(|&v| v > 0 && (v as f64) <= self.config.max_value_cutoff)
+            .map(|v| v as f64)
+            .collect();
 
         // Never drop the entire distribution when live cycles exceed max_value_cutoff.
         if bounded.len() >= 10 {
@@ -253,7 +256,8 @@ impl KdeElector {
         };
         let mode_gap = contention_mode - baseline_mode;
         let min_elected = (((total_ballots as f64) * 0.03).ceil() as usize)
-            .max(12).min(total_ballots);
+            .max(12)
+            .min(total_ballots);
 
         #[cfg(target_arch = "x86_64")]
         let min_hard_elected = 8;

@@ -62,11 +62,7 @@ impl HugePageBuffer {
     }
 
     /// Allocates memory buffer, using `reserved_phys_base` when `mode == AllocationMode::ReservedMem`.
-    pub fn allocate_at(
-        size_bytes: usize,
-        mode: AllocationMode,
-        reserved_phys_base: u64,
-    ) -> Result<Self, String> {
+    pub fn allocate_at(size_bytes: usize, mode: AllocationMode, reserved_phys_base: u64) -> Result<Self, String> {
         if size_bytes == 0 {
             return Err("Allocation size must be greater than 0".into());
         }
@@ -75,7 +71,8 @@ impl HugePageBuffer {
             AllocationMode::ConservativeTHP => (Self::alloc_thp(size_bytes)?, None),
             AllocationMode::Explicit2MB => (Self::alloc_explicit_hugetlb(size_bytes, 21)?, None),
             AllocationMode::Explicit1GB => (Self::alloc_explicit_hugetlb(size_bytes, 30)?, None),
-            AllocationMode::ReservedMem => (Self::alloc_reserved_devmem(size_bytes, reserved_phys_base)?,
+            AllocationMode::ReservedMem => (
+                Self::alloc_reserved_devmem(size_bytes, reserved_phys_base)?,
                 Some(reserved_phys_base),
             ),
         };
@@ -108,7 +105,12 @@ impl HugePageBuffer {
             let (_phys_addr, _pfn) = PageMapInspector::virtual_to_physical(ptr.as_ptr() as u64)?;
         }
 
-        Ok(Self { ptr, size: size_bytes, mode, phys_base})
+        Ok(Self {
+            ptr,
+            size: size_bytes,
+            mode,
+            phys_base,
+        })
     }
 
     /// Conservative THP allocation using mmap + madvise.
@@ -156,7 +158,7 @@ impl HugePageBuffer {
                     21 => "Explicit 2MB Hugetlbfs allocation failed. Ensure 'sysctl vm.nr_hugepages' is configured.",
                     30 => {
                         "Explicit 1GB Hugetlbfs allocation failed. Ensure 1GB hugepages are allocated in kernel boot params."
-                    },
+                    }
                     _ => "Explicit Hugetlbfs allocation failed.",
                 };
                 return Err(format!("{} (OS Error: {})", err_msg, Error::last_os_error()));
@@ -169,10 +171,7 @@ impl HugePageBuffer {
     /// directly with `PageMapInspector`.
     fn alloc_reserved_devmem(size: usize, phys_base: u64) -> Result<NonNull<u8>, String> {
         if phys_base % 4096 != 0 {
-            return Err(format!(
-                "Reserved physical base {:#x} must be 4KB page-aligned",
-                phys_base
-            ));
+            return Err(format!("Reserved physical base {:#x} must be 4KB page-aligned", phys_base));
         }
 
         let path = CString::new("/dev/mem").map_err(|e| format!("Invalid path: {}", e))?;
@@ -198,8 +197,12 @@ impl HugePageBuffer {
         unsafe { libc::close(fd) };
 
         if raw_ptr == libc::MAP_FAILED {
-            return Err(format!("mmap(/dev/mem @ {:#x}, size={:#x}) failed: {}",
-                phys_base, size, Error::last_os_error()));
+            return Err(format!(
+                "mmap(/dev/mem @ {:#x}, size={:#x}) failed: {}",
+                phys_base,
+                size,
+                Error::last_os_error()
+            ));
         }
 
         let ptr = NonNull::new(raw_ptr as *mut u8).ok_or_else(|| "Null /dev/mem mmap pointer".to_string())?;

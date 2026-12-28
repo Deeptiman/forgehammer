@@ -249,15 +249,11 @@ fn extract_masks_with_multiple_address_bits(
 
 /// Normalizes extracted masks by reducing popcount (set-bit weight) via pairwise XOR
 /// when doing so lowers a mask's Hamming weight, then sorting and deduplicating.
-/// 
+///
 /// Fallback for unhashed bit-sliced memory controllers (LiteDRAM DDR3).
 /// Any bit in `min_column_bit..=max_column_bit` absent from the RREF pivots
 /// is constant within each same-bank pool and therefore acts as a direct bank bit.
-fn extract_missing_pivot_bank_masks(
-    basis: &[BasisRow],
-    min_column_bit: usize,
-    max_column_bit: usize,
-) -> Vec<u64> {
+fn extract_missing_pivot_bank_masks(basis: &[BasisRow], min_column_bit: usize, max_column_bit: usize) -> Vec<u64> {
     (min_column_bit..=max_column_bit)
         .filter(|&bit| !basis.iter().any(|b| b.pivot_bit == bit))
         .map(|bit| 1u64 << bit)

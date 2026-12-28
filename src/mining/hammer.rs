@@ -1,9 +1,9 @@
 use std::arch::asm;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{_mm_clflushopt, _mm_mfence};
-use std::time::{Duration, Instant};
 #[cfg(target_arch = "riscv32")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "riscv32")]
 static RV32_CLFLUSH_CALLS: AtomicUsize = AtomicUsize::new(0);

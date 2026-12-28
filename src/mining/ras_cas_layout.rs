@@ -118,7 +118,8 @@ impl RasCasLayout {
             let bit_role =
                 match Self::resolve_buffer_ptr(base_vaddr, anchor_pfn, anchor_page_base, slab_size, target_phys)? {
                     Some(target_ptr) => {
-                        let is_conflict = unsafe { Self::probe_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
+                        let is_conflict =
+                            unsafe { Self::probe_row_conflict(anchor.virtual_addr, target_ptr, tau, rounds) };
                         if is_conflict {
                             row_mask |= 1u64 << test_bit;
                             BitRole::Row

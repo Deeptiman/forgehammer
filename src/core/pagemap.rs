@@ -9,7 +9,6 @@ static RESERVED_MEMORY_RANGE: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
 const RESERVED_MEMORY_FORGEHAMMER_BASE: u64 = 0x4400_0000;
 const RESERVED_MEMORY_FORGEHAMMER_SIZE: u64 = 0x0200_0000; // 32 MB (forgehammer@44000000)
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct PageMapConfig {
     pub page_size: u64,
@@ -121,9 +120,7 @@ impl PageMapInspector {
         // Direct path for /dev/mem reserved physical memory (bypasses pagemap PFN=0 masking)
         if let Some(phys_base) = huge_page_buffer.phys_base() {
             let len = huge_page_buffer.size() as u64;
-            if phys_base == RESERVED_MEMORY_FORGEHAMMER_BASE
-                && len <= RESERVED_MEMORY_FORGEHAMMER_SIZE
-            {
+            if phys_base == RESERVED_MEMORY_FORGEHAMMER_BASE && len <= RESERVED_MEMORY_FORGEHAMMER_SIZE {
                 let phys_end = phys_base + (size_bytes as u64) - 1;
                 let pfn_start = phys_base / config.page_size;
                 let pfn_end = phys_end / config.page_size;
@@ -138,10 +135,7 @@ impl PageMapInspector {
                     "Physical Slab Range",
                     &format!("{:#018x} -> {:#018x}", phys_base, phys_end),
                 ]);
-                summary_table.add_row([
-                    "PFN Range",
-                    &format!("{:#014x} -> {:#014x}", pfn_start, pfn_end),
-                ]);
+                summary_table.add_row(["PFN Range", &format!("{:#014x} -> {:#014x}", pfn_start, pfn_end)]);
                 summary_table.add_row([
                     "Total Pages (4KB)",
                     &format!("{} ({:.2} MB)", total_pages, (size_bytes as f64) / (1024.0 * 1024.0)),
@@ -334,9 +328,7 @@ impl PageMapInspector {
         // fit within it.
         if let Some(phys_base) = huge_page_buffer.phys_base() {
             let len = huge_page_buffer.size() as u64;
-            if phys_base == RESERVED_MEMORY_FORGEHAMMER_BASE
-                && len <= RESERVED_MEMORY_FORGEHAMMER_SIZE
-            {
+            if phys_base == RESERVED_MEMORY_FORGEHAMMER_BASE && len <= RESERVED_MEMORY_FORGEHAMMER_SIZE {
                 let segment = 1;
                 return Ok((true, segment));
             }

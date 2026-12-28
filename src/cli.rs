@@ -18,10 +18,7 @@ impl MemoryType {
             "ddr3" => Ok(Self::Ddr3),
             "ddr4" => Ok(Self::Ddr4),
             "ddr5" => Ok(Self::Ddr5),
-            other => Err(format!(
-                "Unknown --memory-type '{}'. Valid: ddr2, ddr3, ddr4, ddr5",
-                other
-            )),
+            other => Err(format!("Unknown --memory-type '{}'. Valid: ddr2, ddr3, ddr4, ddr5", other)),
         }
     }
 
@@ -86,10 +83,7 @@ impl FencePolicy {
             "none" | "spnone" | "no" => Ok(Self::None),
             "pair" | "sppair" => Ok(Self::Pair),
             "full" | "spfull" => Ok(Self::Full),
-            other => Err(format!(
-                "Unknown --fence-policy '{}'. Valid: none, pair, full",
-                other
-            )),
+            other => Err(format!("Unknown --fence-policy '{}'. Valid: none, pair, full", other)),
         }
     }
 
@@ -260,9 +254,9 @@ impl CliConfig {
                     i += 1;
                 }
                 "--addresses-per-bank" if i + 1 < args.len() => {
-                    addresses_per_bank = args[i + 1].parse().map_err(|_| {
-                        format!("Invalid --addresses-per-bank value: '{}'", args[i + 1])
-                    })?;
+                    addresses_per_bank = args[i + 1]
+                        .parse()
+                        .map_err(|_| format!("Invalid --addresses-per-bank value: '{}'", args[i + 1]))?;
                     i += 1;
                 }
                 "--max-bit" if i + 1 < args.len() => {
@@ -276,9 +270,7 @@ impl CliConfig {
                         .parse()
                         .map_err(|_| format!("Invalid --row-spacing value: '{}'", args[i + 1]))?;
                     if v == 0 || v % 2 != 0 {
-                        return Err(
-                            "--row-spacing must be a positive even number (2, 4, ...)".into(),
-                        );
+                        return Err("--row-spacing must be a positive even number (2, 4, ...)".into());
                     }
                     row_spacing = v;
                     i += 1;
@@ -352,28 +344,16 @@ impl CliConfig {
                 ));
             }
             if calibration_samples < 64 {
-                return Err(format!(
-                    "--samples must be at least 64 (got {}).",
-                    calibration_samples
-                ));
+                return Err(format!("--samples must be at least 64 (got {}).", calibration_samples));
             }
             if drama_rounds < 10 {
-                return Err(format!(
-                    "--rounds must be at least 10 (got {}).",
-                    drama_rounds
-                ));
+                return Err(format!("--rounds must be at least 10 (got {}).", drama_rounds));
             }
             if addresses_per_bank < 4 {
-                return Err(format!(
-                    "--addresses-per-bank must be at least 4 (got {}).",
-                    addresses_per_bank
-                ));
+                return Err(format!("--addresses-per-bank must be at least 4 (got {}).", addresses_per_bank));
             }
             if !(6..=63).contains(&max_address_bit) {
-                return Err(format!(
-                    "--max-bit must be between 6 and 63 (got {}).",
-                    max_address_bit
-                ));
+                return Err(format!("--max-bit must be between 6 and 63 (got {}).", max_address_bit));
             }
         }
 
@@ -419,12 +399,9 @@ impl CliConfig {
                 .map_err(|_| format!("Invalid hours in --time-limit '{}'", s))?;
             Ok(Duration::from_secs(n * 3600))
         } else {
-            let n: u64 = s.parse().map_err(|_| {
-                format!(
-                    "Invalid --time-limit '{}'. Use 5s, 15m, 1h, 6h, or seconds",
-                    s
-                )
-            })?;
+            let n: u64 = s
+                .parse()
+                .map_err(|_| format!("Invalid --time-limit '{}'. Use 5s, 15m, 1h, 6h, or seconds", s))?;
             Ok(Duration::from_secs(n))
         }
     }
@@ -432,11 +409,7 @@ impl CliConfig {
     pub fn print_summary(&self) {
         let size_bytes = self.buffer_size_mb * 1024 * 1024;
         let slab_bit_span = if size_bytes.is_power_of_two() {
-            format!(
-                "b00..b{} ({} MB)",
-                size_bytes.trailing_zeros() - 1,
-                self.buffer_size_mb
-            )
+            format!("b00..b{} ({} MB)", size_bytes.trailing_zeros() - 1, self.buffer_size_mb)
         } else {
             format!("{} MB ({} bytes)", self.buffer_size_mb, size_bytes)
         };
@@ -449,12 +422,7 @@ impl CliConfig {
 
         let mut table = BoxTable::new(
             "RUNTIME CONFIGURATIONS",
-            [
-                "Parameter",
-                "CLI Flag",
-                "Configured Value",
-                "Validation Status",
-            ],
+            ["Parameter", "CLI Flag", "Configured Value", "Validation Status"],
         );
 
         table.add_row([
@@ -553,30 +521,15 @@ impl CliConfig {
             },
         ]);
 
-        table.add_row([
-            "DIMM Sides",
-            "--sides",
-            &format!("{}", self.sides),
-            "[OK] >= 2 sides",
-        ]);
+        table.add_row(["DIMM Sides", "--sides", &format!("{}", self.sides), "[OK] >= 2 sides"]);
         table.add_row([
             "Target Bank",
             "--target-bank",
             &format!("B{:02} (dec {})", self.target_bank, self.target_bank),
             "[OK] Clamped to discovered banks",
         ]);
-        table.add_row([
-            "Hammer Mode",
-            "--hammer-mode",
-            self.hammer_mode.as_str(),
-            "[OK]",
-        ]);
-        table.add_row([
-            "Fence Policy",
-            "--fence-policy",
-            self.fence_policy.as_str(),
-            "[OK]",
-        ]);
+        table.add_row(["Hammer Mode", "--hammer-mode", self.hammer_mode.as_str(), "[OK]"]);
+        table.add_row(["Fence Policy", "--fence-policy", self.fence_policy.as_str(), "[OK]"]);
         table.add_row([
             "Data Pattern",
             "--pattern",

@@ -132,11 +132,8 @@ impl RowMapper {
                 continue;
             };
 
-            if let (Some(&lo), Some(&mid), Some(&hi)) = (
-                by_row.get(&row),
-                by_row.get(&mid_row),
-                by_row.get(&high_row),
-            ) {
+            if let (Some(&lo), Some(&mid), Some(&hi)) = (by_row.get(&row), by_row.get(&mid_row), by_row.get(&high_row))
+            {
                 let aggressors = vec![bank_rows[lo].clone(), bank_rows[hi].clone()];
                 let victims = vec![bank_rows[mid].clone()];
                 return Some((aggressors, victims));

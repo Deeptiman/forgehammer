@@ -197,14 +197,7 @@ impl TargetRowRefresh {
         base_period: usize,
         repeats: u64,
     ) -> Result<FlipReport, String> {
-        Self::run_mode(
-            bank_rows,
-            cfg,
-            HammerMode::FrequencyBiased {
-                base_period,
-                repeats,
-            },
-        )
+        Self::run_mode(bank_rows, cfg, HammerMode::FrequencyBiased { base_period, repeats })
     }
 
     /// Sweeps across `side_counts` using uniform hammering and stops early on first flips.
@@ -284,52 +277,35 @@ impl TargetRowRefresh {
         mode: HammerMode,
     ) -> Result<(u64, usize, u64), String> {
         match mode {
-            HammerMode::DoubleSided => {
-                unsafe {
-                    let a = aggressors[0].address.virtual_addr;
-                    let b = aggressors[1].address.virtual_addr;
-                    let rounds = Hammer::hammer_double_sided_with_policy(
-                        a,
-                        b,
-                        cfg.hammer_rounds,
-                        cfg.time_limit,
-                        cfg.fence_policy,
-                    );
-                    Ok((rounds, 2, rounds.saturating_mul(2)))
+            HammerMode::DoubleSided => unsafe {
+                let a = aggressors[0].address.virtual_addr;
+                let b = aggressors[1].address.virtual_addr;
+                let rounds =
+                    Hammer::hammer_double_sided_with_policy(a, b, cfg.hammer_rounds, cfg.time_limit, cfg.fence_policy);
+                Ok((rounds, 2, rounds.saturating_mul(2)))
+            },
+            HammerMode::DoubleSidedAsm => unsafe {
+                let a = aggressors[0].address.virtual_addr;
+                let b = aggressors[1].address.virtual_addr;
+                let rounds = Hammer::hammer_double_sided_asm(a, b, cfg.hammer_rounds, cfg.time_limit);
+                Ok((rounds, 2, rounds.saturating_mul(2)))
+            },
+            HammerMode::Uniform => unsafe {
+                let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
+                let rounds = Hammer::hammer_uniform(&agg_ptrs, cfg.hammer_rounds, cfg.time_limit, cfg.fence_policy);
+                let count = aggressors.len();
+                Ok((rounds, count, rounds.saturating_mul(count as u64)))
+            },
+            HammerMode::FrequencyBiased { base_period, repeats } => unsafe {
+                let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
+                if agg_ptrs.is_empty() {
+                    return Err("Frequency-biased hammering requires at least 1 aggressor".into());
                 }
-            }
-            HammerMode::DoubleSidedAsm => {
-                unsafe {
-                    let a = aggressors[0].address.virtual_addr;
-                    let b = aggressors[1].address.virtual_addr;
-                    let rounds = Hammer::hammer_double_sided_asm(a, b, cfg.hammer_rounds, cfg.time_limit);
-                    Ok((rounds, 2, rounds.saturating_mul(2)))
-                }
-            }
-            HammerMode::Uniform => {
-                unsafe {
-                    let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
-                    let rounds =
-                        Hammer::hammer_uniform(&agg_ptrs, cfg.hammer_rounds, cfg.time_limit, cfg.fence_policy);
-                    let count = aggressors.len();
-                    Ok((rounds, count, rounds.saturating_mul(count as u64)))
-                }
-            }
-            HammerMode::FrequencyBiased {
-                base_period,
-                repeats,
-            } => {
-                unsafe {
-                    let agg_ptrs: Vec<*const u8> = aggressors.iter().map(|a| a.address.virtual_addr).collect();
-                    if agg_ptrs.is_empty() {
-                        return Err("Frequency-biased hammering requires at least 1 aggressor".into());
-                    }
-                    let pattern = Hammer::build_biased_pattern(agg_ptrs.len(), base_period);
-                    let rounds = Hammer::hammer_frequency(&agg_ptrs, &pattern, repeats, cfg.time_limit, cfg.fence_policy);
-                    let count = aggressors.len();
-                    Ok((rounds, count, rounds.saturating_mul(pattern.len() as u64)))
-                }
-            }
+                let pattern = Hammer::build_biased_pattern(agg_ptrs.len(), base_period);
+                let rounds = Hammer::hammer_frequency(&agg_ptrs, &pattern, repeats, cfg.time_limit, cfg.fence_policy);
+                let count = aggressors.len();
+                Ok((rounds, count, rounds.saturating_mul(pattern.len() as u64)))
+            },
         }
     }
 
@@ -367,9 +343,15 @@ impl TargetRowRefresh {
             eprintln!(
                 "[{}] low=(bank=0x{:x} row={} col={}) vic=(bank=0x{:x} row={} col={}) high=(bank=0x{:x} row={} col={}) ras_step={}",
                 mode.tag(),
-                lo.bank, lo.row, lo.col,
-                v.bank, v.row, v.col,
-                hi.bank, hi.row, hi.col,
+                lo.bank,
+                lo.row,
+                lo.col,
+                v.bank,
+                v.row,
+                v.col,
+                hi.bank,
+                hi.row,
+                hi.col,
                 USED_IN_LOG_RAS_ROW_BYTES
             );
             if !(lo.bank == v.bank && v.bank == hi.bank) {
@@ -387,8 +369,12 @@ impl TargetRowRefresh {
             eprintln!(
                 "[{}] agg0=(bank=0x{:x} row={} col={}) vic0=(bank=0x{:x} row={} col={}) count={}",
                 mode.tag(),
-                a.bank, a.row, a.col,
-                v.bank, v.row, v.col,
+                a.bank,
+                a.row,
+                a.col,
+                v.bank,
+                v.row,
+                v.col,
                 aggressors.len()
             );
         }

@@ -2,9 +2,9 @@
 
 pub mod cli;
 pub mod core;
+pub mod fpga;
 pub mod mining;
 pub mod timer;
 pub mod ui;
-pub mod fpga;
 
 pub use core::memory::HugePageBuffer;
