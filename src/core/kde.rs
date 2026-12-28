@@ -255,7 +255,7 @@ impl KdeElector {
         let min_elected = (((total_ballots as f64) * 0.03).ceil() as usize)
             .max(12).min(total_ballots);
 
-        #[cfg(not(target_arch = "riscv32"))]
+        #[cfg(target_arch = "x86_64")]
         let min_hard_elected = 8;
         #[cfg(target_arch = "riscv32")]
         let min_hard_elected = 4;
