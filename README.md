@@ -169,8 +169,6 @@ Run the ignored bare-metal integration test:
 ```bash
 sudo cargo test --release -- --ignored
 ```
-Clone with submodules (required for `fpga-common/`):
+**Clone with submodules (required for `fpga-common/`):**
 
-```bash
-git clone --recurse-submodules [https://github.com/Deeptiman/forgehammer.git](https://github.com/Deeptiman/forgehammer.git)
-```
+git submodule add https://github.com/Deeptiman/fpga-common.git fpga-common
