@@ -1,0 +1,3 @@
+[submodule "fpga-common"]
+	path = fpga-common
+	url = https://github.com/Deeptiman/fpga-common.git
